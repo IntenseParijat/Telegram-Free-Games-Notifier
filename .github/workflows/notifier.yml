@@ -15,6 +15,8 @@ on:
     - cron: "17 */6 * * *"
   workflow_dispatch:
 
+# Keep workflow validation active for test-only commits; do not silently skip CI.
+
 permissions:
   contents: write
 
