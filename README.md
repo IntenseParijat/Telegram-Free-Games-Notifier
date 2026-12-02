@@ -1,6 +1,6 @@
 # Telegram Free Games Notifier
 
-Checks Epic's official PC promotions API, Epic's Android/iOS mobile storefront, FreeGameRadar for Steam/PlayStation/Xbox discovery, GamerPower mobile giveaways, and verified downloadable itch.io sales. It posts only verified, active, free-to-keep full games to Telegram using Telethon.
+Checks Epic's official PC promotions API, Epic's Android/iOS mobile storefront, FreeGameRadar for Steam/PlayStation/Xbox discovery, GamerPower GOG and mobile giveaways, and verified downloadable itch.io sales. It posts only verified, active, free-to-keep full games to Telegram using Telethon.
 
 ## Setup
 
@@ -126,6 +126,12 @@ The notifier distinguishes Epic PC from Epic mobile by platform, not just by sto
 
 For itch.io, a title is not eligible merely because a card appears on the on-sale page or an API record says 100%. The live price must be explicitly present and exactly zero, the sale rate must be 100%, the normal price must be positive, the sale must still be active, and a downloadable native build must be available. HTML5-only browser games and any paid amount (including a 90%-off $0.80 price) are excluded.
 
+## GOG giveaways
+
+GOG giveaway discovery uses GamerPower's documented `/giveaways?platform=gog&type=game&sort-by=date` endpoint. The notifier independently verifies that the returned platform list actually includes GOG, the record is a full game (not loot or DLC), the regular value is positive, the giveaway has a parseable future expiry, and a valid GamerPower claim redirect is present. The claim redirect is retained as the message link so the API's required GamerPower attribution remains clickable; the destination then provides the GOG giveaway instructions.
+
+GOG offers are tracked with their GOG platform, giveaway ID, and published timestamp, so a new campaign can be detected without colliding with Epic, Steam, or mobile listings.
+
 ## Epic Games Store mobile giveaways
 
 Epic's mobile giveaways are not part of the regular PC free-games promotions feed. The notifier checks Epic's separate Android and iOS discovery API and also checks GamerPower's `type=game` giveaways filtered independently for Android and iOS.
@@ -170,6 +176,7 @@ Set the same environment variables used by the workflow before running locally.
 
 - Fetches Epic PC promotions from Epic's official `freeGamesPromotions` endpoint and verifies the active zero-price window.
 - Fetches Epic Android/iOS active Claim states from its mobile storefront API, with direct product fallback for known mobile SKUs.
+- Fetches active GOG full-game giveaways from GamerPower's dedicated GOG platform filter.
 - Uses FreeGameRadar for Steam, PlayStation and Xbox discovery; unverified Epic aggregator rows are rejected.
 - Verifies itch.io 100%-off sales against the live amount and a downloadable native build; browser-only HTML5 pages are excluded.
 - Retries transient API failures and handles Telegram flood waits.
