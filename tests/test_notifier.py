@@ -271,7 +271,11 @@ class EpicPcAndSourceIsolationTests(unittest.TestCase):
         notifier._merge_duplicate_offer(existing, official)
         self.assertEqual(existing["source"], official["source"])
         self.assertEqual(existing["start_date"], official["start_date"])
-        self.assertEqual(notifier.eligibility_rejection_reason(existing), "eligible")
+        fixed_now = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
+        self.assertEqual(
+            notifier.eligibility_rejection_reason(existing, now=fixed_now),
+            "eligible",
+        )
 
     def test_unverified_epic_aggregator_row_is_rejected(self):
         game = {
@@ -284,8 +288,9 @@ class EpicPcAndSourceIsolationTests(unittest.TestCase):
             "end_date": "2026-12-03T16:00:00Z",
             "type": "BASE_GAME",
         }
+        fixed_now = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
         self.assertEqual(
-            notifier.eligibility_rejection_reason(game),
+            notifier.eligibility_rejection_reason(game, now=fixed_now),
             "epic_offer_not_verified_by_official_store",
         )
 
@@ -300,7 +305,11 @@ class EpicPcAndSourceIsolationTests(unittest.TestCase):
             "end_date": "2026-12-03T16:00:00Z",
             "type": "BASE_GAME",
         }
-        self.assertEqual(notifier.eligibility_rejection_reason(game), "final_price_not_zero")
+        fixed_now = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
+        self.assertEqual(
+            notifier.eligibility_rejection_reason(game, now=fixed_now),
+            "final_price_not_zero",
+        )
 
 
 if __name__ == "__main__":
