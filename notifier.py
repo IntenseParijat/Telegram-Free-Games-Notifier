@@ -1603,6 +1603,16 @@ def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
         all_complete = all_complete and gamerpower_complete
         merge_records(gamerpower_games, "GamerPower mobile feed")
 
+        # GOG has its own GamerPower platform filter; mobile-only discovery
+        # must not be expected to return desktop GOG giveaways.
+        try:
+            gog_games, gog_complete = fetch_gamerpower_gog_games(session)
+        except Exception:
+            log.exception("GamerPower GOG feed failed")
+            gog_games, gog_complete = [], False
+        all_complete = all_complete and gog_complete
+        merge_records(gog_games, "GamerPower GOG feed")
+
         try:
             itch_games, itch_complete = fetch_itchio_games(session)
         except Exception:
