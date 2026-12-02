@@ -105,6 +105,116 @@ class ItchEligibilityTests(unittest.TestCase):
         }))
 
 
+class GamerPowerGogTests(unittest.TestCase):
+    class Response:
+        status_code = 200
+        headers = {}
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.payload
+
+    class Session:
+        def __init__(self, payload):
+            self.payload = payload
+            self.params = None
+
+        def get(self, url, params=None, **kwargs):
+            self.params = params
+            return GamerPowerGogTests.Response(self.payload)
+
+    def test_active_gog_full_game_is_discovered(self):
+        session = self.Session([{
+            "id": 7321,
+            "title": "Overclocked: A History of Violence (GOG) Giveaway",
+            "worth": "$14.99",
+            "description": "Claim Overclocked: A History of Violence for free via GOG!",
+            "open_giveaway_url": "https://www.gamerpower.com/open/overclocked-a-history-of-violence-gog-giveaway",
+            "gamerpower_url": "https://www.gamerpower.com/overclocked-a-history-of-violence-gog-giveaway",
+            "published_date": "2026-12-02 09:06:00",
+            "type": "Game",
+            "platforms": "PC, GOG, DRM-Free",
+            "end_date": "2026-12-05 23:59:00",
+            "status": "Active",
+        }])
+
+        games, complete = notifier.fetch_gamerpower_gog_games(session)
+
+        self.assertTrue(complete)
+        self.assertEqual(session.params, {
+            "platform": "gog", "type": "game", "sort-by": "date",
+        })
+        self.assertEqual(len(games), 1)
+        game = games[0]
+        self.assertEqual(game["title"], "Overclocked: A History of Violence (GOG) Giveaway")
+        self.assertEqual(game["platform"], "GOG")
+        self.assertEqual(game["original_price"], 14.99)
+        self.assertEqual(game["final_price"], 0)
+        self.assertEqual(game["source"], "GamerPower GOG full-game giveaway")
+        self.assertIn("gamerpower.com/open/", game["game_url"])
+        self.assertEqual(
+            notifier.eligibility_rejection_reason(
+                game,
+                now=datetime(2026, 12, 3, 0, 0, tzinfo=timezone.utc),
+            ),
+            "eligible",
+        )
+        self.assertTrue(notifier.game_key(game).startswith("gog:7321:offer:"))
+
+    def test_gog_feed_rejects_non_gog_platforms(self):
+        session = self.Session([{
+            "id": 7322,
+            "title": "Steam-only Giveaway",
+            "worth": "$9.99",
+            "open_giveaway_url": "https://www.gamerpower.com/open/example",
+            "published_date": "2026-12-02 09:06:00",
+            "type": "Game",
+            "platforms": "PC, Steam",
+            "end_date": "2026-12-05 23:59:00",
+            "status": "Active",
+        }])
+        games, complete = notifier.fetch_gamerpower_gog_games(session)
+        self.assertTrue(complete)
+        self.assertEqual(games, [])
+
+    def test_gog_feed_rejects_loot_and_dlc(self):
+        session = self.Session([{
+            "id": 7323,
+            "title": "GOG DLC Giveaway",
+            "worth": "$4.99",
+            "open_giveaway_url": "https://www.gamerpower.com/open/example",
+            "published_date": "2026-12-02 09:06:00",
+            "type": "Loot",
+            "platforms": "PC, GOG",
+            "end_date": "2026-12-05 23:59:00",
+            "status": "Active",
+        }])
+        games, complete = notifier.fetch_gamerpower_gog_games(session)
+        self.assertTrue(complete)
+        self.assertEqual(games, [])
+
+    def test_gog_feed_rejects_missing_expiry(self):
+        session = self.Session([{
+            "id": 7324,
+            "title": "GOG Game with unknown end",
+            "worth": "$4.99",
+            "open_giveaway_url": "https://www.gamerpower.com/open/example",
+            "published_date": "2026-12-02 09:06:00",
+            "type": "Game",
+            "platforms": "PC, GOG",
+            "end_date": "N/A",
+            "status": "Active",
+        }])
+        games, complete = notifier.fetch_gamerpower_gog_games(session)
+        self.assertTrue(complete)
+        self.assertEqual(games, [])
+
+
 class EpicMobileTests(unittest.TestCase):
     def setUp(self):
         self.now = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
