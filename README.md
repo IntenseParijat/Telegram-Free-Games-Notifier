@@ -128,6 +128,8 @@ For itch.io, a title is not eligible merely because a card appears on the on-sal
 
 ## GOG giveaways
 
+The GOG feed is queried on every scheduled scan and is independent of the Epic PC and mobile promotions endpoints. 
+
 GOG giveaway discovery uses GamerPower's documented `/giveaways?platform=gog&type=game&sort-by=date` endpoint. The notifier independently verifies that the returned platform list actually includes GOG, the record is a full game (not loot or DLC), the regular value is positive, the giveaway has a parseable future expiry, and a valid GamerPower claim redirect is present. The claim redirect is retained as the message link so the API's required GamerPower attribution remains clickable; the destination then provides the GOG giveaway instructions.
 
 GOG offers are tracked with their GOG platform, giveaway ID, and published timestamp, so a new campaign can be detected without colliding with Epic, Steam, or mobile listings.
