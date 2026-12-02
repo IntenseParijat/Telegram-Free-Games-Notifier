@@ -453,6 +453,152 @@ def _same_game_listing(left: dict[str, Any], right: dict[str, Any]) -> bool:
 GAMERPOWER_API_URL = "https://www.gamerpower.com/api/giveaways"
 
 
+def fetch_gamerpower_gog_games(
+    session: requests.Session,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Fetch active GOG full-game giveaways from GamerPower's documented GOG filter."""
+    params = {
+        "platform": "gog",
+        "type": "game",
+        "sort-by": "date",
+    }
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "Telegram-Free-Games-Notifier/1.0",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
+    }
+    response = None
+    empty_result = False
+
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            response = session.get(
+                GAMERPOWER_API_URL,
+                params=params,
+                headers=headers,
+                timeout=REQUEST_TIMEOUT,
+            )
+            if response.status_code == 201:
+                # GamerPower documents 201 as a successful empty result.
+                empty_result = True
+                response = None
+                break
+            if response.status_code == 429 or response.status_code >= 500:
+                retry_after = response.headers.get("Retry-After", "")
+                try:
+                    wait = min(max(int(retry_after), 1), 60) if retry_after else min(2 ** attempt, 30)
+                except ValueError:
+                    wait = min(2 ** attempt, 30)
+                if attempt == MAX_RETRIES:
+                    response.raise_for_status()
+                log.warning("GamerPower GOG returned HTTP %s; retrying in %ss", response.status_code, wait)
+                time.sleep(wait)
+                continue
+            response.raise_for_status()
+            break
+        except requests.RequestException as exc:
+            if attempt == MAX_RETRIES:
+                log.exception("GamerPower GOG request failed after %s attempts", MAX_RETRIES)
+                return [], False
+            wait = min(2 ** attempt, 30)
+            log.warning("GamerPower GOG request failed (%s); retrying in %ss", exc, wait)
+            time.sleep(wait)
+
+    if empty_result:
+        log.info("GamerPower GOG: no active full-game giveaways (HTTP 201)")
+        return [], True
+    if response is None:
+        log.warning("GamerPower GOG feed unavailable; GOG source coverage is partial")
+        return [], False
+
+    try:
+        payload = response.json()
+    except ValueError:
+        log.exception("GamerPower GOG returned invalid JSON")
+        return [], False
+    if not isinstance(payload, list):
+        log.error("GamerPower GOG returned unexpected payload type %s", type(payload).__name__)
+        return [], False
+
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    discovered: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        if _normalised_text(item.get("type")) != "game":
+            continue
+
+        title = str(item.get("title") or "").strip()
+        if not title:
+            continue
+
+        platform_labels = set(_normalised_text(item.get("platforms")).split())
+        if "gog" not in platform_labels:
+            log.info("GamerPower GOG skipped %s: returned platform list does not include GOG", title)
+            continue
+
+        end_value = item.get("end_date")
+        end_at = _parse_offer_datetime(end_value, date_only_end=True)
+        if end_at is None or end_at <= now:
+            log.info("GamerPower GOG skipped %s: missing or expired end_date=%r", title, end_value)
+            continue
+
+        worth = item.get("worth")
+        original_price = _parse_price_display(worth)
+        if original_price <= 0:
+            log.info("GamerPower GOG skipped %s: no positive worth=%r", title, worth)
+            continue
+
+        claim_url = valid_http_url(
+            item.get("open_giveaway_url")
+            or item.get("open_giveaway")
+            or item.get("gamerpower_url")
+        )
+        if not claim_url:
+            log.info("GamerPower GOG skipped %s: no valid claim URL", title)
+            continue
+
+        giveaway_id = str(item.get("id") or _normalised_text(title))
+        published = str(item.get("published_date") or "").strip()
+        stable_time = published or end_at.isoformat()
+        stable_key = (giveaway_id, stable_time)
+        if stable_key in seen:
+            continue
+        seen.add(stable_key)
+
+        discovered.append({
+            "title": title,
+            "description": str(item.get("description") or ""),
+            "platform": "GOG",
+            "game_id": giveaway_id,
+            "id": giveaway_id,
+            "is_free": True,
+            "original_price": original_price,
+            "worth": original_price,
+            "final_price": 0,
+            "discount_price": 0,
+            "start_date": published or None,
+            "end_date": end_value,
+            "game_url": claim_url,
+            "image_url": valid_http_url(item.get("image") or item.get("thumbnail")),
+            "type": "BASE_GAME",
+            "offer_type": "BASE_GAME",
+            "source": "GamerPower GOG full-game giveaway",
+            "source_url": valid_http_url(item.get("gamerpower_url")) or "https://www.gamerpower.com/",
+        })
+
+    log.info(
+        "GamerPower GOG: HTTP %s, %s records received, %s active full-game giveaways qualified",
+        response.status_code, len(payload), len(discovered),
+    )
+    return discovered, True
+
+
 def fetch_gamerpower_mobile_games(
     session: requests.Session,
 ) -> tuple[list[dict[str, Any]], bool]:
