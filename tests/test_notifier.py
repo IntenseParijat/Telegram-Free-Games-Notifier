@@ -239,7 +239,11 @@ class EpicPcAndSourceIsolationTests(unittest.TestCase):
             "end_date": "2026-12-03T16:00:00Z",
             "type": "BASE_GAME",
         }
-        self.assertEqual(notifier.eligibility_rejection_reason(game), "offer_not_started")
+        fixed_now = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
+        self.assertEqual(
+            notifier.eligibility_rejection_reason(game, now=fixed_now),
+            "offer_not_started",
+        )
 
     def test_official_epic_pc_record_replaces_unverified_aggregator_state(self):
         existing = {
