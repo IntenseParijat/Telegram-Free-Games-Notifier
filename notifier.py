@@ -2532,8 +2532,18 @@ def _verify_epic_product_page(
         "Cache-Control": "no-cache",
         "Pragma": "no-cache",
     }
-    response = session.get(product_url, headers=headers, timeout=STORE_PAGE_TIMEOUT)
-    response.raise_for_status()
+    try:
+        response = session.get(product_url, headers=headers, timeout=STORE_PAGE_TIMEOUT)
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        status_code = getattr(getattr(exc, "response", None), "status_code", None)
+        if status_code == 403 or "403" in str(exc):
+            log.warning(
+                "Epic product HTML blocked for %s; falling back to official catalog GraphQL",
+                product_url,
+            )
+            return _verify_epic_product_via_catalog(session, product_url, platform)
+        raise
     page_text, page_title, image_url = _page_text_and_meta(response.text)
     title = re.sub(r"\s*\|\s*Epic Games Store\s*$", "", page_title, flags=re.I).strip()
     combined = f"{page_title} {page_text}"
