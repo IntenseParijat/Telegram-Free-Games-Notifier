@@ -455,7 +455,9 @@ class StoreProductWatchlistTests(unittest.TestCase):
                                     "title": "MAFIA HOTEL",
                                     "id": "mafia-offer-id",
                                     "namespace": "mafia-namespace",
-                                    "productSlug": "mafia-hotel-eaea4c",
+                                    # Epic's catalog slug may not preserve the URL suffix.
+                                    # Exact normalized product-title matching is the safe fallback.
+                                    "productSlug": "mafiahotel",
                                     "description": "MAFIA HOTEL",
                                     "categories": [{"path": "games/pc"}],
                                     "keyImages": [{"type": "OfferImageWide", "url": "https://cdn.example.test/mafia.jpg"}],
