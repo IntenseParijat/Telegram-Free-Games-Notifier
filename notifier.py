@@ -2486,12 +2486,12 @@ def _rss_expiry_value(text_value: str) -> str | None:
 
 def _rss_original_price(text_value: str) -> float:
     matches = re.findall(
-        r"(?:US\\$|CA\\$|A\\$|[$€£₹₩])\\s*[0-9][0-9,.]*",
+        r"(?:US\$|CA\$|A\$|[$€£₹₩])\s*[0-9][0-9,.]*",
         text_value,
         re.I,
     )
     for raw_price in matches:
-        normalized = re.sub(r"^(?:US|CA|A)\\$", "$", raw_price, flags=re.I)
+        normalized = re.sub(r"^(?:US|CA|A)\$", "$", raw_price, flags=re.I)
         amount = _parse_price_display(normalized)
         if amount > 0:
             return amount
@@ -2499,13 +2499,13 @@ def _rss_original_price(text_value: str) -> float:
 
 
 def _rss_store_urls(text_value: str) -> list[str]:
-    candidates = re.findall(r"https?://[^\\s<>\\\"']+", text_value, re.I)
+    candidates = re.findall(r"https?://[^\s<>\\"']+", text_value, re.I)
     store_patterns = (
-        r"https?://(?:www\\.)?store\\.epicgames\\.com/(?:[a-z]{2}-[a-z]{2}/)?p/[a-z0-9-]+",
-        r"https?://(?:www\\.)?store\\.onstove\\.com/(?:en|ko)/games/\\d+",
-        r"https?://(?:www\\.)?gog\\.com/(?:[a-z]{2}/)?game/[a-z0-9_-]+",
-        r"https?://store\\.steampowered\\.com/app/\\d+",
-        r"https?://[a-z0-9-]+\\.itch\\.io/[a-z0-9-]+",
+        r"https?://(?:www\.)?store\.epicgames\.com/(?:[a-z]{2}-[a-z]{2}/)?p/[a-z0-9-]+",
+        r"https?://(?:www\.)?store\.onstove\.com/(?:en|ko)/games/\d+",
+        r"https?://(?:www\.)?gog\.com/(?:[a-z]{2}/)?game/[a-z0-9_-]+",
+        r"https?://store\.steampowered\.com/app/\d+",
+        r"https?://[a-z0-9-]+\.itch\.io/[a-z0-9-]+",
     )
     urls: list[str] = []
     for candidate in candidates:
@@ -2572,7 +2572,7 @@ def fetch_free_game_rss_feeds(session: requests.Session) -> tuple[list[dict[str,
             )
             if any(marker in f" {classification}" for marker in excluded_markers):
                 continue
-            if not re.search(r"\\bgame\\b", classification):
+            if not re.search(r"\bgame\b", classification):
                 continue
 
             end_value = _rss_expiry_value(combined)
