@@ -520,7 +520,6 @@ def _gamerpower_platform_label(raw_platforms: Any, item: dict[str, Any]) -> str:
     details = " ".join(detail_parts)
     normalized = _normalised_text(raw)
     detail_text = _normalised_text(details)
-    all_text = f"{normalized} {detail_text}"
 
     # A direct store domain is a stronger signal than a generic "PC" label.
     store_url_signals = {
@@ -549,24 +548,29 @@ def _gamerpower_platform_label(raw_platforms: Any, item: dict[str, Any]) -> str:
     has_ios = bool(re.search(r"\bios\b", normalized))
     has_mobile = has_android or has_ios
 
-    has_epic = "epic" in normalized or "epic" in url_stores
+    has_epic = "epic" in normalized or "epic" in detail_text or "epic" in url_stores
     has_stove = (
         "stove" in normalized or "onstove" in normalized
+        or "stove" in detail_text or "onstove" in detail_text
         or "stove" in url_stores
-        or "store onstove com" in detail_text
     )
-    has_steam = "steam" in normalized or "steam" in url_stores
-    has_gog = bool(re.search(r"\bgog\b", normalized)) or "gog" in url_stores
+    has_steam = "steam" in normalized or "steam" in detail_text or "steam" in url_stores
+    has_gog = (
+        bool(re.search(r"\bgog\b", normalized))
+        or bool(re.search(r"\bgog\b", detail_text))
+        or "gog" in url_stores
+    )
     has_ps = (
         "playstation" in normalized or "ps4" in normalized or "ps5" in normalized
-        or "playstation" in url_stores
+        or "playstation" in detail_text or "playstation" in url_stores
     )
-    has_xbox = "xbox" in normalized or "xbox" in url_stores
+    has_xbox = "xbox" in normalized or "xbox" in detail_text or "xbox" in url_stores
     has_switch = (
         "switch" in normalized or "nintendo" in normalized
+        or "switch" in detail_text or "nintendo" in detail_text
         or "nintendo" in url_stores
     )
-    has_itch = "itch io" in normalized or "itch" in url_stores
+    has_itch = "itch io" in normalized or "itch io" in detail_text or "itch" in url_stores
     has_prime = (
         "prime gaming" in normalized or "prime gaming" in detail_text
         or "prime" in url_stores
@@ -965,11 +969,8 @@ def _stove_page_title_and_metadata(page_html: str) -> tuple[str, str | None, str
         "promotionEndDate", "offerEndDate", "validUntil", "endDate",
     )
     for field in expiry_fields:
-        match = re.search(
-            rf'["\\']{field}["\\']\s*:\s*["\\']([^"\\']+)["\\']',
-            page_html,
-            re.I,
-        )
+        pattern = rf"""["']{re.escape(field)}["']\s*:\s*["']([^"']+)["']"""
+        match = re.search(pattern, page_html, re.I)
         if match:
             expiry = match.group(1).strip()
             break
@@ -983,6 +984,7 @@ def fetch_stove_games(session: requests.Session) -> tuple[list[dict[str, Any]], 
         "https://stove.weava.kr/price_changes.php?kind=down&range=7&view=board",
         "https://stove.weava.kr/price_changes.php?kind=new&range=7&view=board&page=1",
         "https://stove.weava.kr/price_changes.php?kind=new&range=7&view=board&page=2",
+        "https://stove.weava.kr/price_changes.php?kind=base&range=7&sort=gap&type=game",
     )
     headers = {
         "Accept": "text/html,application/xhtml+xml",
@@ -1006,6 +1008,8 @@ def fetch_stove_games(session: requests.Session) -> tuple[list[dict[str, Any]], 
         except (requests.RequestException, ValueError) as exc:
             all_complete = False
             log.warning("STOVE discovery page failed (%s): %s", source_url, exc)
+
+    from datetime import datetime, timezone
 
     verified: list[dict[str, Any]] = []
     for candidate in candidates.values():
@@ -1040,7 +1044,7 @@ def fetch_stove_games(session: requests.Session) -> tuple[list[dict[str, Any]], 
             continue
 
         end_at = _parse_offer_datetime(end_value, date_only_end=True) if end_value else None
-        if end_value and (end_at is None or end_at <= __import__("datetime").datetime.now(__import__("datetime").timezone.utc)):
+        if end_value and (end_at is None or end_at <= datetime.now(timezone.utc)):
             log.info("STOVE skipped %s: official offer expiry is invalid or expired (%r)", candidate["title"], end_value)
             continue
 
