@@ -416,6 +416,7 @@ def _source_priority(game: dict[str, Any]) -> int:
         "epic games store official pc promotions" in source
         or "epic mobile storefront" in source
         or "itch io active 100 downloadable sale" in source
+        or "stove official product page verified 100 off" in source
     ):
         return 100
     if "gamerpower" in source:
@@ -789,7 +790,297 @@ def fetch_gamerpower_gog_games(
         "type": "game",
         "sort-by": "date",
     }
+  class _StoveNode:
+    """Minimal HTML node used to associate STOVE links with their listing cards."""
+
+    def __init__(self, tag: str, attrs: list[tuple[str, str | None]], parent=None):
+        self.tag = tag
+        self.attrs = dict(attrs)
+        self.parent = parent
+        self.children: list[_StoveNode] = []
+        self.parts: list[str] = []
+
+    def text(self) -> str:
+        values = list(self.parts)
+        for child in self.children:
+            child_text = child.text()
+            if child_text:
+                values.append(child_text)
+        return " ".join(values)
+
+
+def _stove_listing_candidates(page_html: str) -> list[dict[str, Any]]:
+    """Parse candidate GAME cards that the STOVE price monitor labels as free."""
+    from html.parser import HTMLParser
+
+    class TreeParser(HTMLParser):
+        VOID_TAGS = {
+            "area", "base", "br", "col", "embed", "hr", "img", "input",
+            "link", "meta", "param", "source", "track", "wbr",
+        }
+
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.root = _StoveNode("root", [])
+            self.stack = [self.root]
+            self.nodes: list[_StoveNode] = []
+
+        def handle_starttag(self, tag, attrs):
+            parent = self.stack[-1]
+            node = _StoveNode(tag, attrs, parent)
+            parent.children.append(node)
+            self.nodes.append(node)
+            if tag not in self.VOID_TAGS:
+                self.stack.append(node)
+
+        def handle_startendtag(self, tag, attrs):
+            parent = self.stack[-1]
+            node = _StoveNode(tag, attrs, parent)
+            parent.children.append(node)
+            self.nodes.append(node)
+
+        def handle_endtag(self, tag):
+            for index in range(len(self.stack) - 1, 0, -1):
+                if self.stack[index].tag == tag:
+                    del self.stack[index:]
+                    break
+
+        def handle_data(self, data):
+            self.stack[-1].parts.append(data)
+
+    parser = TreeParser()
+    parser.feed(page_html)
+    candidates: dict[str, dict[str, Any]] = {}
+
+    for node in parser.nodes:
+        if node.tag != "a":
+            continue
+        href = str(node.attrs.get("href") or "")
+        parsed = urlparse(href)
+        if parsed.netloc.casefold() not in {"store.onstove.com", "www.store.onstove.com"}:
+            continue
+        id_match = re.search(r"/games/(\d+)(?:[/?#]|$)", parsed.path, re.I)
+        if not id_match:
+            continue
+        product_id = id_match.group(1)
+        title = re.sub(r"\s+", " ", node.text()).strip()
+        if not title:
+            continue
+
+        card_text = ""
+        ancestor = node.parent
+        depth = 0
+        while ancestor is not None and depth < 8:
+            candidate_text = re.sub(r"\s+", " ", ancestor.text()).strip()
+            marker_match = re.search(r"\b(GAME|DEMO|DLC)\b", candidate_text, re.I)
+            has_free_marker = (
+                "무료" in candidate_text
+                or bool(re.search(r"100\s*%\s*OFF|100\s*%\s*할인", candidate_text, re.I))
+            )
+            if marker_match and has_free_marker:
+                card_text = candidate_text
+                break
+            ancestor = ancestor.parent
+            depth += 1
+
+        if not card_text:
+            continue
+        type_match = re.search(r"\b(GAME|DEMO|DLC)\b", card_text, re.I)
+        if not type_match or type_match.group(1).upper() != "GAME":
+            continue
+        if not (
+            "무료" in card_text
+            or re.search(r"100\s*%\s*OFF|100\s*%\s*할인", card_text, re.I)
+        ):
+            continue
+
+        # The listing card normally contains the regular price alongside "무료".
+        # Never invent an MSRP: the final store verification still needs a
+        # positive regular price before the game can qualify.
+        price_values = [
+            int(value.replace(",", ""))
+            for value in re.findall(r"₩\s*([\d,]+)", card_text)
+            if value.replace(",", "").isdigit()
+        ]
+        if not price_values:
+            price_values = [
+                int(value.replace(",", ""))
+                for value in re.findall(r"([\d,]+)\s*원", card_text)
+                if value.replace(",", "").isdigit()
+            ]
+        original_price = max(price_values, default=0)
+        if original_price <= 0:
+            continue
+
+        candidates[product_id] = {
+            "product_id": product_id,
+            "title": title,
+            "original_price": original_price,
+            "discovery_text": card_text,
+            "discovery_url": href,
+        }
+
+    return list(candidates.values())
+
+
+def _stove_page_title_and_metadata(page_html: str) -> tuple[str, str | None, str | None]:
+    """Read the official product title, image, and any published offer expiry."""
+    from html.parser import HTMLParser
+
+    class MetaParser(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.title_parts: list[str] = []
+            self.in_title = False
+            self.meta: dict[str, str] = {}
+
+        def handle_starttag(self, tag, attrs):
+            data = dict(attrs)
+            if tag == "title":
+                self.in_title = True
+            if tag == "meta":
+                key = str(data.get("property") or data.get("name") or "").casefold()
+                value = str(data.get("content") or "").strip()
+                if key and value:
+                    self.meta[key] = value
+
+        def handle_endtag(self, tag):
+            if tag == "title":
+                self.in_title = False
+
+        def handle_data(self, data):
+            if self.in_title:
+                self.title_parts.append(data)
+
+    parser = MetaParser()
+    parser.feed(page_html)
+    title = re.sub(r"\s+", " ", " ".join(parser.title_parts)).strip()
+    image = parser.meta.get("og:image") or parser.meta.get("twitter:image")
+    expiry = None
+
+    # STOVE's server-rendered document may include offer dates as JSON props.
+    # Try known field names, but do not guess a duration when no end date exists.
+    expiry_fields = (
+        "discountEndDate", "discountEndAt", "saleEndDate", "saleEndAt",
+        "promotionEndDate", "offerEndDate", "validUntil", "endDate",
+    )
+    for field in expiry_fields:
+        match = re.search(
+            rf'["\\']{field}["\\']\s*:\s*["\\']([^"\\']+)["\\']',
+            page_html,
+            re.I,
+        )
+        if match:
+            expiry = match.group(1).strip()
+            break
+    return title, valid_http_url(image), expiry
+
+
+def fetch_stove_games(session: requests.Session) -> tuple[list[dict[str, Any]], bool]:
+    """Discover current STOVE freebies from its price monitor, verify on the official store."""
+    discovery_urls = (
+        "https://stove.weava.kr/index.php?release_range=today_yesterday&sort=new",
+        "https://stove.weava.kr/price_changes.php?kind=down&range=7&view=board",
+        "https://stove.weava.kr/price_changes.php?kind=new&range=7&view=board&page=1",
+        "https://stove.weava.kr/price_changes.php?kind=new&range=7&view=board&page=2",
+    )
     headers = {
+        "Accept": "text/html,application/xhtml+xml",
+        "User-Agent": "Mozilla/5.0 (compatible; Telegram-Free-Games-Notifier/1.0)",
+        "Cache-Control": "no-cache",
+    }
+    candidates: dict[str, dict[str, Any]] = {}
+    all_complete = True
+
+    for source_url in discovery_urls:
+        try:
+            response = session.get(source_url, headers=headers, timeout=REQUEST_TIMEOUT)
+            response.raise_for_status()
+            page_candidates = _stove_listing_candidates(response.text)
+            for candidate in page_candidates:
+                candidates.setdefault(candidate["product_id"], candidate)
+            log.info(
+                "STOVE discovery %s: %s free GAME candidates",
+                urlparse(source_url).path, len(page_candidates),
+            )
+        except (requests.RequestException, ValueError) as exc:
+            all_complete = False
+            log.warning("STOVE discovery page failed (%s): %s", source_url, exc)
+
+    verified: list[dict[str, Any]] = []
+    for candidate in candidates.values():
+        product_id = candidate["product_id"]
+        store_url = f"https://store.onstove.com/en/games/{product_id}"
+        try:
+            response = session.get(store_url, headers=headers, timeout=REQUEST_TIMEOUT)
+            response.raise_for_status()
+        except requests.RequestException as exc:
+            all_complete = False
+            log.warning("STOVE official product check failed for %s (%s): %s", product_id, candidate["title"], exc)
+            continue
+
+        official_title, image_url, end_value = _stove_page_title_and_metadata(response.text)
+        title_evidence = official_title.casefold()
+        is_verified_free = bool(
+            re.search(r"100\s*%\s*off|100\s*%\s*할인", title_evidence)
+            or re.search(r"100\s*%\s*off|100\s*%\s*할인", response.text[:12000], re.I)
+        )
+        if not is_verified_free:
+            log.info(
+                "STOVE skipped %s: official product page does not confirm 100%% off (title=%r)",
+                candidate["title"], official_title,
+            )
+            continue
+
+        # Do not treat a permanent zero-price game as a promotion: STOVE
+        # candidate cards must have a positive former/base price as well.
+        original_price = float(candidate["original_price"])
+        if original_price <= 0:
+            log.info("STOVE skipped %s: no positive regular price", candidate["title"])
+            continue
+
+        end_at = _parse_offer_datetime(end_value, date_only_end=True) if end_value else None
+        if end_value and (end_at is None or end_at <= __import__("datetime").datetime.now(__import__("datetime").timezone.utc)):
+            log.info("STOVE skipped %s: official offer expiry is invalid or expired (%r)", candidate["title"], end_value)
+            continue
+
+        # Some STOVE releases have a verified 100%-off price but no published
+        # expiry in the public product document. Keep those eligible without
+        # inventing an expiry; the next store scan will catch when the offer ends.
+        verified.append({
+            "title": candidate["title"],
+            "description": "",
+            "platform": "STOVE (PC)",
+            "game_id": product_id,
+            "id": product_id,
+            "is_free": True,
+            "original_price": original_price,
+            "final_price": 0,
+            "discount_price": 0,
+            "discount_percent": 100,
+            "currency": "KRW",
+            "start_date": None,
+            "end_date": end_value,
+            "game_url": store_url,
+            "image_url": image_url,
+            "type": "BASE_GAME",
+            "offer_type": "BASE_GAME",
+            "source": "STOVE official product page verified 100% off",
+            "source_url": candidate["discovery_url"],
+        })
+        log.info(
+            "STOVE qualified %s: product=%s, base_price_KRW=%s, expiry=%s",
+            candidate["title"], product_id, original_price, end_value or "not published",
+        )
+
+    log.info(
+        "STOVE feed: %s free GAME candidates, %s official 100%%-off products verified, complete=%s",
+        len(candidates), len(verified), all_complete,
+    )
+    return verified, all_complete
+
+
+  headers = {
         "Accept": "application/json",
         "User-Agent": "Telegram-Free-Games-Notifier/1.0",
         "Cache-Control": "no-cache",
@@ -1957,6 +2248,17 @@ def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
         all_complete = all_complete and all_platform_complete
         merge_records(all_platform_games, "GamerPower all-platform full-game feed")
 
+        # STOVE's public product catalogue does not expose a documented giveaway
+        # API. Discover candidate free GAME cards from its price monitor, then
+        # require the official STOVE product page to confirm 100% off.
+        try:
+            stove_games, stove_complete = fetch_stove_games(session)
+        except Exception:
+            log.exception("STOVE discovery and verification failed")
+            stove_games, stove_complete = [], False
+        all_complete = all_complete and stove_complete
+        merge_records(stove_games, "STOVE official-page-verified free games")
+
         # Epic mobile is a separate API; PC freeGames/promotions does not include
         # all Android/iOS giveaway listings.
         try:
@@ -2566,6 +2868,8 @@ def eligibility_rejection_reason(game: dict[str, Any], now=None) -> str:
         or "gamerpower all platform full game giveaway" in source
     ):
         return "epic_offer_not_verified_by_official_store"
+    if platform == "stove" and "stove official product page verified 100 off" not in source:
+        return "stove_offer_not_verified_by_official_store"
 
     is_free_value = game.get("is_free")
     is_free = (
@@ -2595,9 +2899,14 @@ def eligibility_rejection_reason(game: dict[str, Any], now=None) -> str:
         or game.get("ends_at")
     )
     end_at = _parse_offer_datetime(end_value, date_only_end=True)
-    if end_at is None:
+    stove_verified_without_published_expiry = (
+        platform == "stove"
+        and "stove official product page verified 100 off" in source
+        and not end_value
+    )
+    if end_at is None and not stove_verified_without_published_expiry:
         return "missing_or_unparseable_expiry"
-    if end_at <= now_utc:
+    if end_at is not None and end_at <= now_utc:
         return "offer_expired"
 
     # Do not post upcoming giveaways merely because an aggregator sets is_free
