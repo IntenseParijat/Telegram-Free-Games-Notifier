@@ -3344,6 +3344,7 @@ def _parse_offer_datetime(value: Any, date_only_end: bool = False):
             parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
         except ValueError:
             normalized_raw = re.sub(r"\s+at\s+", " ", raw, flags=re.I)
+            normalized_raw = re.sub(r"\s+UTC$", "", normalized_raw, flags=re.I)
             formats = (
                 "%Y-%m-%d %H:%M:%S",
                 "%Y-%m-%d %H:%M",
