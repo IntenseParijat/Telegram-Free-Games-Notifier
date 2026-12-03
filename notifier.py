@@ -2398,6 +2398,8 @@ def _verify_epic_product_via_catalog(
         return None
 
     product = None
+    target_title = _normalised_text(base_slug.replace("-", " "))
+    debug_matches: list[str] = []
     for item in elements:
         if not isinstance(item, dict):
             continue
@@ -2410,12 +2412,22 @@ def _verify_epic_product_via_catalog(
             match = re.search(r"/p/([^/?#]+)", urlparse(candidate_url).path, re.I)
             if match:
                 candidate_slugs.add(match.group(1).casefold())
-        if slug in candidate_slugs or base_slug in candidate_slugs:
+        candidate_title = _normalised_text(item.get("title"))
+        if candidate_title and (candidate_title in target_title or target_title in candidate_title):
+            debug_matches.append(f"{item.get('title')} [{', '.join(x for x in candidate_slugs if x)}]")
+        if (
+            slug in candidate_slugs
+            or base_slug in candidate_slugs
+            or candidate_title == target_title
+        ):
             product = item
             break
 
     if product is None:
-        log.info("Epic catalog GraphQL did not return an exact product-slug match for %s", slug)
+        log.info(
+            "Epic catalog GraphQL found no exact slug/title match for %s (title candidates=%s)",
+            slug, debug_matches[:10],
+        )
         return None
 
     categories = [
