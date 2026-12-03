@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -414,6 +415,7 @@ def _source_priority(game: dict[str, Any]) -> int:
     source = _normalised_text(game.get("source"))
     if (
         "epic games store official pc promotions" in source
+        or "epic games store official product page verified 100 off" in source
         or "epic mobile storefront" in source
         or "itch io active 100 downloadable sale" in source
         or "stove official product page verified 100 off" in source
@@ -433,6 +435,7 @@ def _is_authoritative_epic_record(game: dict[str, Any]) -> bool:
     source = _normalised_text(game.get("source"))
     return (
         "epic games store official pc promotions" in source
+        or "epic games store official product page verified 100 off" in source
         or "epic mobile storefront" in source
     )
 
@@ -2844,9 +2847,21 @@ def _parse_offer_datetime(value: Any, date_only_end: bool = False):
         try:
             parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
         except ValueError:
-            for fmt in ("%Y-%m-%d %H:%M:%S", "%d-%m-%Y"):
+            normalized_raw = re.sub(r"\s+at\s+", " ", raw, flags=re.I)
+            formats = (
+                "%Y-%m-%d %H:%M:%S",
+                "%Y-%m-%d %H:%M",
+                "%d-%m-%Y",
+                "%m/%d/%Y %I:%M %p UTC",
+                "%m/%d/%Y %I:%M %p",
+                "%b %d, %Y %I:%M %p UTC",
+                "%B %d, %Y %I:%M %p UTC",
+                "%b %d, %Y",
+                "%B %d, %Y",
+            )
+            for fmt in formats:
                 try:
-                    parsed = datetime.strptime(raw, fmt)
+                    parsed = datetime.strptime(normalized_raw, fmt)
                     break
                 except ValueError:
                     continue
@@ -2870,6 +2885,7 @@ def eligibility_rejection_reason(game: dict[str, Any], now=None) -> str:
     if platform == "epic" and not (
         "epic games store official pc promotions" in source
         or "gamerpower all platform full game giveaway" in source
+        or "epic games store official product page verified 100 off" in source
     ):
         return "epic_offer_not_verified_by_official_store"
     if platform == "stove" and "stove official product page verified 100 off" not in source:
