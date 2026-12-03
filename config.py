@@ -35,6 +35,18 @@ STORE_PRODUCT_WATCHLIST = [
         "currency": "KRW",
         "discovery_url": "https://stove.weava.kr/",
     },
+    {
+        "store": "itch",
+        "url": "https://garagemonke.itch.io/rulebound",
+    },
+    {
+        "store": "itch",
+        "url": "https://babi-electric.itch.io/ba-bi",
+    },
+    {
+        "store": "itch",
+        "url": "https://soyer.itch.io/lonely-in-the-winter",
+    },
 ]
 
 # Independent RSS discovery feeds. Every entry still passes full-game,
