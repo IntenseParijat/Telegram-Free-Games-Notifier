@@ -1120,11 +1120,19 @@ def _stove_page_title_and_metadata(page_html: str) -> tuple[str, str | None, str
 def fetch_stove_games(session: requests.Session) -> tuple[list[dict[str, Any]], bool]:
     """Discover current STOVE freebies from its price monitor, verify on the official store."""
     discovery_urls = (
+        # Recent releases, the low-price list and price-change pages overlap
+        # imperfectly, so scan a bounded selection of pages from each index.
         "https://stove.weava.kr/index.php?release_range=today_yesterday&sort=new",
-        "https://stove.weava.kr/price_changes.php?kind=down&range=7&view=board",
-        "https://stove.weava.kr/price_changes.php?kind=new&range=7&view=board&page=1",
-        "https://stove.weava.kr/price_changes.php?kind=new&range=7&view=board&page=2",
-        "https://stove.weava.kr/price_changes.php?kind=base&range=7&sort=gap&type=game",
+        "https://stove.weava.kr/index.php?filter_applied=1&sort=new",
+        "https://stove.weava.kr/index.php?sort=price_asc&page=1",
+        "https://stove.weava.kr/index.php?sort=price_asc&page=2",
+        "https://stove.weava.kr/index.php?sort=price_asc&page=3",
+        "https://stove.weava.kr/index.php?sort=new&page=2",
+        "https://stove.weava.kr/index.php?sort=new&page=3",
+        "https://stove.weava.kr/price_changes.php?kind=down&range=30&view=board",
+        "https://stove.weava.kr/price_changes.php?kind=new&range=30&view=board&page=1",
+        "https://stove.weava.kr/price_changes.php?kind=new&range=30&view=board&page=2",
+        "https://stove.weava.kr/price_changes.php?kind=base&range=30&sort=gap&type=game",
     )
     headers = {
         "Accept": "text/html,application/xhtml+xml",
@@ -2733,6 +2741,26 @@ def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
             stove_games, stove_complete = [], False
         all_complete = all_complete and stove_complete
         merge_records(stove_games, "STOVE official-page-verified free games")
+
+        # Direct product monitors cover store promotions that are not exposed
+        # through the weekly giveaway feed or broad third-party indexes.
+        try:
+            watched_games, watched_complete = fetch_store_product_watchlist(session)
+        except Exception:
+            log.exception("Direct store product watchlist failed")
+            watched_games, watched_complete = [], False
+        all_complete = all_complete and watched_complete
+        merge_records(watched_games, "Direct official store product watchlist")
+
+        # Independent RSS sources broaden discovery across platforms/devices.
+        # Epic and STOVE RSS candidates still require official product-page checks.
+        try:
+            rss_games, rss_complete = fetch_free_game_rss_feeds(session)
+        except Exception:
+            log.exception("Independent free-game RSS discovery failed")
+            rss_games, rss_complete = [], False
+        all_complete = all_complete and rss_complete
+        merge_records(rss_games, "Independent all-platform RSS feeds")
 
         # Epic mobile is a separate API; PC freeGames/promotions does not include
         # all Android/iOS giveaway listings.
