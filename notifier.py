@@ -2494,7 +2494,7 @@ def _rss_expiry_value(text_value: str) -> str | None:
 
 def _rss_original_price(text_value: str) -> float:
     matches = re.findall(
-        r"(?:US\$|CA\$|A\$|[$€£₹₩])\s*[0-9][0-9,.]*",
+        r"(?:US\$|CA\$|A\$|[$€£₹₩])\s*\d[\d,]*(?:\.\d{1,2})?",
         text_value,
         re.I,
     )
