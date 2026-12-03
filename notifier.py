@@ -1,16 +1,6 @@
 """FreeGameRadar Telegram notifier."""
 
-from _        # Direct product monitors run first so known store exceptions are
-        # checked before any broad/slow discovery source.
-        try:
-            watched_games, watched_complete = fetch_store_product_watchlist(session)
-        except Exception:
-            log.exception("Direct store product watchlist failed")
-            watched_games, watched_complete = [], False
-        all_complete = all_complete and watched_complete
-        merge_records(watched_games, "Direct official store product watchlist")
-
-_future__ import annotations
+from __future__ import annotations
 
 import asyncio
 import html
@@ -3006,6 +2996,16 @@ def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
         return added
 
     with requests.Session() as session:
+        # Direct product monitors run first so known store exceptions are
+        # checked before any broad/slow discovery source.
+        try:
+            watched_games, watched_complete = fetch_store_product_watchlist(session)
+        except Exception:
+            log.exception("Direct store product watchlist failed")
+            watched_games, watched_complete = [], False
+        all_complete = all_complete and watched_complete
+        merge_records(watched_games, "Direct official store product watchlist")
+
         # FreeGameRadar offers separate platform filtering. If one store's
         # page parameter is broken, continue fetching the remaining stores.
         for platform in platforms:
