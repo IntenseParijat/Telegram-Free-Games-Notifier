@@ -2273,6 +2273,253 @@ def _extract_epic_sale_end(page_text: str) -> str | None:
     return None
 
 
+EPIC_STORE_GRAPHQL_URL = "https://store.epicgames.com/graphql"
+
+EPIC_PRODUCT_SEARCH_QUERY = """
+query searchStoreQuery(
+  $allowCountries: String,
+  $category: String,
+  $count: Int,
+  $country: String!,
+  $keywords: String,
+  $locale: String,
+  $namespace: String,
+  $sortBy: String,
+  $sortDir: String,
+  $start: Int,
+  $tag: String,
+  $withPrice: Boolean = true,
+  $withPromotions: Boolean = true
+) {
+  Catalog {
+    searchStore(
+      allowCountries: $allowCountries,
+      category: $category,
+      count: $count,
+      country: $country,
+      keywords: $keywords,
+      locale: $locale,
+      namespace: $namespace,
+      sortBy: $sortBy,
+      sortDir: $sortDir,
+      start: $start,
+      tag: $tag
+    ) {
+      elements {
+        title
+        id
+        namespace
+        description
+        productSlug
+        urlSlug
+        url
+        keyImages { type url }
+        categories { path }
+        price(country: $country) @include(if: $withPrice) {
+          totalPrice {
+            discountPrice
+            originalPrice
+            currencyCode
+            currencyInfo { decimals }
+          }
+          lineOffers {
+            appliedRules { endDate }
+          }
+        }
+        promotions(category: $category) @include(if: $withPromotions) {
+          promotionalOffers {
+            promotionalOffers {
+              startDate
+              endDate
+              discountSetting { discountType discountPercentage }
+            }
+          }
+          upcomingPromotionalOffers {
+            promotionalOffers {
+              startDate
+              endDate
+              discountSetting { discountType discountPercentage }
+            }
+          }
+        }
+      }
+      paging { count total }
+    }
+  }
+}
+"""
+
+
+def _verify_epic_product_via_catalog(
+    session: requests.Session,
+    product_url: str,
+    platform: str = "Epic (PC)",
+) -> dict[str, Any] | None:
+    """Verify Epic price/window through its public catalog GraphQL when HTML is blocked."""
+    from datetime import datetime, timezone
+
+    path_match = re.search(r"/p/([^/?#]+)", urlparse(product_url).path, re.I)
+    if not path_match:
+        return None
+    slug = path_match.group(1).casefold()
+    base_slug = re.sub(r"-[0-9a-f]{6}$", "", slug)
+    keywords = base_slug.replace("-", " ")
+
+    country = os.getenv("EPIC_COUNTRY", "US").strip().upper() or "US"
+    locale = os.getenv("EPIC_LOCALE", "en-US").strip() or "en-US"
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json;charset=UTF-8",
+        "Origin": "https://store.epicgames.com",
+        "Referer": "https://store.epicgames.com/en-US/browse",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        "Cache-Control": "no-cache",
+    }
+    variables = {
+        "allowCountries": country,
+        "category": "",
+        "count": 40,
+        "country": country,
+        "keywords": keywords,
+        "locale": locale,
+        "namespace": "",
+        "sortBy": "title",
+        "sortDir": "ASC",
+        "start": 0,
+        "tag": "",
+        "withPrice": True,
+        "withPromotions": True,
+    }
+    response = session.post(
+        EPIC_STORE_GRAPHQL_URL,
+        json={"query": EPIC_PRODUCT_SEARCH_QUERY, "variables": variables},
+        headers=headers,
+        timeout=STORE_PAGE_TIMEOUT,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict) or payload.get("errors"):
+        log.warning("Epic catalog GraphQL returned errors for %s: %s", slug, (payload or {}).get("errors") if isinstance(payload, dict) else "invalid payload")
+        return None
+    elements = (((payload.get("data") or {}).get("Catalog") or {}).get("searchStore") or {}).get("elements")
+    if not isinstance(elements, list):
+        log.warning("Epic catalog GraphQL returned no product results for %s", slug)
+        return None
+
+    product = None
+    for item in elements:
+        if not isinstance(item, dict):
+            continue
+        candidate_slugs = {
+            str(item.get("productSlug") or "").casefold(),
+            str(item.get("urlSlug") or "").casefold(),
+        }
+        candidate_url = str(item.get("url") or "")
+        if candidate_url:
+            match = re.search(r"/p/([^/?#]+)", urlparse(candidate_url).path, re.I)
+            if match:
+                candidate_slugs.add(match.group(1).casefold())
+        if slug in candidate_slugs or base_slug in candidate_slugs:
+            product = item
+            break
+
+    if product is None:
+        log.info("Epic catalog GraphQL did not return an exact product-slug match for %s", slug)
+        return None
+
+    categories = [
+        _normalised_text(category.get("path"))
+        for category in (product.get("categories") or [])
+        if isinstance(category, dict) and category.get("path")
+    ]
+    offer_type = str(product.get("offerType") or "").upper()
+    if offer_type and offer_type != "BASE_GAME":
+        log.info("Epic catalog skipped %s: offer type is %s", product.get("title"), offer_type)
+        return None
+    if any("dlc" in category or "add on" in category or "addon" in category for category in categories):
+        log.info("Epic catalog skipped %s: product categories indicate DLC/add-on", product.get("title"))
+        return None
+    if categories and not any("game" in category for category in categories):
+        log.info("Epic catalog skipped %s: no game category found (%s)", product.get("title"), categories)
+        return None
+
+    price = (product.get("price") or {}).get("totalPrice") or {}
+    try:
+        original_raw = float(price.get("originalPrice"))
+        final_raw = float(price.get("discountPrice"))
+    except (TypeError, ValueError):
+        log.info("Epic catalog skipped %s: price metadata is absent", product.get("title"))
+        return None
+    currency_info = price.get("currencyInfo") or {}
+    try:
+        decimals = int(currency_info.get("decimals", 2))
+    except (TypeError, ValueError):
+        decimals = 2
+    scale = 10 ** max(min(decimals, 4), 0)
+    original_price = original_raw / scale
+    final_price = final_raw / scale
+    if original_price <= 0 or final_price != 0:
+        log.info(
+            "Epic catalog skipped %s: final price is not zero (original=%s, final=%s)",
+            product.get("title"), original_price, final_price,
+        )
+        return None
+
+    promotions = product.get("promotions") or {}
+    active: list[tuple[Any, Any]] = []
+    now = datetime.now(timezone.utc)
+    for offer in _epic_offer_group(promotions.get("promotionalOffers")):
+        discount = offer.get("discountSetting") or {}
+        try:
+            percent = float(discount.get("discountPercentage"))
+        except (TypeError, ValueError):
+            continue
+        start_at = _parse_offer_datetime(offer.get("startDate"))
+        end_at = _parse_offer_datetime(offer.get("endDate"))
+        if percent == 100 and start_at is not None and end_at is not None and start_at <= now < end_at:
+            active.append((start_at, end_at))
+    if not active:
+        log.info("Epic catalog skipped %s: no active 100%%-off promotion window", product.get("title"))
+        return None
+
+    start_at, end_at = min(active, key=lambda row: row[0])
+    image_url = None
+    for image in product.get("keyImages") or []:
+        if not isinstance(image, dict) or not image.get("url"):
+            continue
+        if image.get("type") in {"DieselStoreFrontWide", "OfferImageWide", "Thumbnail"}:
+            image_url = valid_http_url(image.get("url"))
+            if image_url:
+                break
+    title = str(product.get("title") or base_slug.replace("-", " ").title()).strip()
+    campaign_id = f"{slug}:until:{end_at.strftime('%Y%m%dT%H%M%SZ')}"
+    log.info(
+        "Epic catalog GraphQL verified %s: original=%s %s, final=0, ends=%s",
+        title, original_price, price.get("currencyCode") or "", end_at.isoformat(),
+    )
+    return {
+        "title": title,
+        "description": str(product.get("description") or ""),
+        "platform": platform,
+        "game_id": campaign_id,
+        "id": campaign_id,
+        "is_free": True,
+        "original_price": original_price,
+        "final_price": 0,
+        "discount_price": 0,
+        "discount_percent": 100,
+        "currency": price.get("currencyCode"),
+        "start_date": start_at.isoformat().replace("+00:00", "Z"),
+        "end_date": end_at.isoformat().replace("+00:00", "Z"),
+        "game_url": product_url,
+        "image_url": image_url,
+        "type": "BASE_GAME",
+        "offer_type": "BASE_GAME",
+        "source": "Epic Games Store official product page verified 100% off",
+        "source_url": product_url,
+    }
+
+
 def _verify_epic_product_page(
     session: requests.Session,
     product_url: str,
