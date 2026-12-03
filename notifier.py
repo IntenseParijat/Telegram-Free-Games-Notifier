@@ -2629,8 +2629,20 @@ def fetch_free_game_rss_feeds(session: requests.Session) -> tuple[list[dict[str,
                 except (TypeError, ValueError, OverflowError):
                     start_value = None
                 identifier = re.sub(r"[^a-z0-9]+", "-", _normalised_text(guid)).strip("-")[:120] or _normalised_text(title)
+                # Trackers often prefix RSS titles with a store/platform label,
+                # unlike their in-site cards. Remove the prefix for clean Telegram
+                # titles and reliable cross-provider campaign matching.
+                display_title = re.sub(
+                    r"^\\s*(?:Epic Games Store|Epic Games|Epic|Steam|GOG|STOVE|PlayStation|Xbox|Nintendo Switch|Prime Gaming|Ubisoft Connect)\\s*(?:\\([^)]*\\))?\\s*[-:|]\\s*",
+                    "",
+                    title,
+                    flags=re.I,
+                ).strip()
+                display_title = re.sub(r"\\s+Giveaway$", "", display_title, flags=re.I).strip()
+                if not display_title:
+                    display_title = title
                 game = {
-                    "title": _canonical_game_title(title),
+                    "title": display_title,
                     "description": description[:1200],
                     "platform": platform,
                     "game_id": identifier,
