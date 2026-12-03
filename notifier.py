@@ -2697,7 +2697,7 @@ def _verify_stove_product_page(
     }
 
 
-def fetch_store_product_watchlist(session: requests.Session) -> tuple[list[dict[str, Any]], bool]:
+def fetch_store_product_watchlist(session: requests.Session, now=None) -> tuple[list[dict[str, Any]], bool]:
     """Recheck user-configured product URLs against live store pages every run."""
     discovered: list[dict[str, Any]] = []
     complete = True
@@ -2714,7 +2714,7 @@ def fetch_store_product_watchlist(session: requests.Session) -> tuple[list[dict[
         try:
             if store == "epic":
                 record = _verify_epic_product_page(
-                    session, url, str(entry.get("platform") or "Epic (PC)")
+                    session, url, str(entry.get("platform") or "Epic (PC)"), now=now
                 )
             elif store == "stove":
                 record = _verify_stove_product_page(
