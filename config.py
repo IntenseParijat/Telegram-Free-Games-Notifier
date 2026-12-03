@@ -18,6 +18,38 @@ RUN_INTERVAL_HOURS = 6
 TELEGRAM_CHANNEL_TAG = "@IntenseGaming"
 TELEGRAM_FOOTER = "Powered By [Intense Network](t.me/IntenseNetwork)"
 
+# Optional direct product monitors. Each entry is rechecked against the live
+# store page on every run; a watchlist entry alone never makes a game eligible.
+# Add store products here when a store's general discovery feeds are incomplete.
+STORE_PRODUCT_WATCHLIST = [
+    {
+        "store": "epic",
+        "url": "https://store.epicgames.com/p/mafia-hotel-eaea4c",
+        "platform": "Epic (PC)",
+    },
+    {
+        "store": "stove",
+        "url": "https://store.onstove.com/en/games/106141",
+        "platform": "STOVE (PC)",
+        "original_price": 5600,
+        "currency": "KRW",
+        "discovery_url": "https://stove.weava.kr/",
+    },
+]
+
+# Independent RSS discovery feeds. Every entry still passes full-game,
+# original-price, current-expiry and (where supported) official-store checks.
+FREE_GAME_RSS_FEEDS = [
+    {
+        "name": "LootScraper all-platform",
+        "url": "https://feed.eikowagenknecht.com/lootscraper.xml",
+    },
+    {
+        "name": "SaveSpawn free-to-keep",
+        "url": "https://savespawn.com/free.xml",
+    },
+]
+
 # Caption fields. Only description, image and platform are rendered.
 # The caption always follows: title, description, platform, claim link,
 # offer expiry, then footer. Category, discount and price metadata stay hidden.
