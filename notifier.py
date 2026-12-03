@@ -350,13 +350,13 @@ def _canonical_game_title(value: Any) -> str:
     """Normalize provider suffixes without changing the core game title."""
     title = _normalised_text(value)
     suffix_patterns = (
-        r"\\s+mobile\\s+giveaway$",
-        r"\\s+(?:epic games store|epic games|epic|steam|gog|stove|playstation|ps4|ps5|xbox|nintendo switch|switch|prime gaming|ubisoft connect|itch io|drm free)\\s+giveaway$",
-        r"\\s+giveaway$",
-        r"\\s+(?:epic games store|epic games|epic|steam|gog|stove|playstation|ps4|ps5|xbox|nintendo switch|switch|prime gaming|ubisoft connect|itch io|drm free)$",
-        r"\\s+mobile$",
-        r"\\s+android$",
-        r"\\s+ios$",
+        r"\s+mobile\s+giveaway$",
+        r"\s+(?:epic games store|epic games|epic|steam|gog|stove|playstation|ps4|ps5|xbox|nintendo switch|switch|prime gaming|ubisoft connect|itch io|drm free)\s+giveaway$",
+        r"\s+giveaway$",
+        r"\s+(?:epic games store|epic games|epic|steam|gog|stove|playstation|ps4|ps5|xbox|nintendo switch|switch|prime gaming|ubisoft connect|itch io|drm free)$",
+        r"\s+mobile$",
+        r"\s+android$",
+        r"\s+ios$",
     )
     changed = True
     while changed:
