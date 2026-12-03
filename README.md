@@ -142,6 +142,8 @@ The price-monitor site is an unofficial discovery aid and can lag or misstate pr
 
 The notifier uses a layered discovery model rather than assuming one aggregator contains every active giveaway:
 
+Epic product verification uses the official product page first and the public Store GraphQL catalog when the page HTML is blocked (HTTP 403). Both paths require an exact product match, a full-game classification, a positive original price, a zero final price and an active 100%-off promotion window.
+
 - **Store-native checks:** Epic's official PC promotions feed, Epic's Android/iOS Claim feed, and official product-page verification for configured Epic/STOVE product URLs.
 - **Broad giveaway indexes:** GamerPower's all-platform full-game feed, its GOG and Android/iOS filters, plus FreeGameRadar's Steam/PlayStation/Xbox listings.
 - **Independent discovery:** RSS/Atom feeds configured in `config.py`. RSS titles, prices and expiry dates are discovery metadata; Epic and STOVE candidates are rechecked against their official product pages before they can be posted.
