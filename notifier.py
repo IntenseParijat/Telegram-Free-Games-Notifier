@@ -2354,6 +2354,7 @@ def _verify_epic_product_via_catalog(
     session: requests.Session,
     product_url: str,
     platform: str = "Epic (PC)",
+    now=None,
 ) -> dict[str, Any] | None:
     """Verify Epic price/window through its public catalog GraphQL when HTML is blocked."""
     from datetime import datetime, timezone
@@ -2467,7 +2468,10 @@ def _verify_epic_product_via_catalog(
 
     promotions = product.get("promotions") or {}
     active: list[tuple[Any, Any]] = []
-    now = datetime.now(timezone.utc)
+    now_at = now or datetime.now(timezone.utc)
+    if now_at.tzinfo is None:
+        now_at = now_at.replace(tzinfo=timezone.utc)
+    now_utc = now_at.astimezone(timezone.utc)
     for offer in _epic_offer_group(promotions.get("promotionalOffers")):
         discount = offer.get("discountSetting") or {}
         try:
@@ -2476,7 +2480,7 @@ def _verify_epic_product_via_catalog(
             continue
         start_at = _parse_offer_datetime(offer.get("startDate"))
         end_at = _parse_offer_datetime(offer.get("endDate"))
-        if percent == 100 and start_at is not None and end_at is not None and start_at <= now < end_at:
+        if percent == 100 and start_at is not None and end_at is not None and start_at <= now_utc < end_at:
             active.append((start_at, end_at))
     if not active:
         log.info("Epic catalog skipped %s: no active 100%%-off promotion window", product.get("title"))
@@ -2524,6 +2528,7 @@ def _verify_epic_product_page(
     session: requests.Session,
     product_url: str,
     platform: str = "Epic (PC)",
+    now=None,
 ) -> dict[str, Any] | None:
     """Accept an Epic listing only when its live product page proves 100%-off Base Game."""
     headers = {
@@ -2542,7 +2547,7 @@ def _verify_epic_product_page(
                 "Epic product HTML blocked for %s; falling back to official catalog GraphQL",
                 product_url,
             )
-            return _verify_epic_product_via_catalog(session, product_url, platform)
+            return _verify_epic_product_via_catalog(session, product_url, platform, now=now)
         raise
     page_text, page_title, image_url = _page_text_and_meta(response.text)
     title = re.sub(r"\s*\|\s*Epic Games Store\s*$", "", page_title, flags=re.I).strip()
@@ -2580,8 +2585,11 @@ def _verify_epic_product_page(
 
     end_value = _extract_epic_sale_end(page_text)
     from datetime import datetime, timezone
+    now_at = now or datetime.now(timezone.utc)
+    if now_at.tzinfo is None:
+        now_at = now_at.replace(tzinfo=timezone.utc)
     end_at = _parse_offer_datetime(end_value, date_only_end=True) if end_value else None
-    if end_at is None or end_at <= datetime.now(timezone.utc):
+    if end_at is None or end_at <= now_at.astimezone(timezone.utc):
         log.info("Epic product check skipped %s: official sale end missing or expired (%r)", title or product_url, end_value)
         return None
 
