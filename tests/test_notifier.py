@@ -403,6 +403,165 @@ class StoveDiscoveryTests(unittest.TestCase):
         self.assertTrue(complete)
         self.assertEqual(games, [])
 
+class StoreProductWatchlistTests(unittest.TestCase):
+    EPIC_PAGE = """<html><head>
+      <title>MAFIA HOTEL | Epic Games Store</title>
+      <meta property="og:image" content="https://cdn.example.test/mafia.jpg">
+      </head><body>
+      <span>Base Game</span>
+      <span>-100% <del>$1.99</del> Free</span>
+      <div>Sale ends 12/7/2026 at 6:13 AM UTC</div>
+      </body></html>"""
+
+    STOVE_PAGE = """<html><head>
+      <title>Don't Touch Mine Discount | 100% Off | STOVE</title>
+      <meta property="og:image" content="https://cdn.example.test/stove.jpg">
+      </head><body>
+      <div>Release 2026.12.02</div>
+      </body></html>"""
+
+    class Response:
+        def __init__(self, text, content=None):
+            self.text = text
+            self.content = content if content is not None else text.encode("utf-8")
+            self.status_code = 200
+            self.headers = {}
+
+        def raise_for_status(self):
+            return None
+
+    class Session:
+        def __init__(self):
+            self.calls = []
+
+        def get(self, url, **kwargs):
+            self.calls.append(url)
+            if "store.epicgames.com" in url:
+                return StoreProductWatchlistTests.Response(StoreProductWatchlistTests.EPIC_PAGE)
+            if "store.onstove.com" in url:
+                return StoreProductWatchlistTests.Response(StoreProductWatchlistTests.STOVE_PAGE)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+    def test_mafia_hotel_is_verified_from_current_epic_product_page(self):
+        session = self.Session()
+        game = notifier._verify_epic_product_page(
+            session, "https://store.epicgames.com/p/mafia-hotel-eaea4c"
+        )
+        self.assertIsNotNone(game)
+        self.assertEqual(game["title"], "MAFIA HOTEL")
+        self.assertEqual(game["original_price"], 1.99)
+        self.assertEqual(game["final_price"], 0)
+        self.assertEqual(game["end_date"], "2026-12-07T06:13:00Z")
+        self.assertEqual(game["source"], "Epic Games Store official product page verified 100% off")
+        self.assertEqual(
+            notifier.eligibility_rejection_reason(
+                game, now=datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc)
+            ),
+            "eligible",
+        )
+
+    def test_epic_product_page_rejects_paid_or_non_base_game_pages(self):
+        class PaidSession:
+            def get(self, url, **kwargs):
+                body = """<html><title>Paid Game | Epic Games Store</title>
+                  <body>Base Game $1.99 Buy Now</body></html>"""
+                return StoreProductWatchlistTests.Response(body)
+        self.assertIsNone(notifier._verify_epic_product_page(
+            PaidSession(), "https://store.epicgames.com/p/paid-game"
+        ))
+
+    def test_dont_touch_mine_is_verified_on_the_official_stove_product_page(self):
+        session = self.Session()
+        game = notifier._verify_stove_product_page(
+            session,
+            "https://store.onstove.com/en/games/106141",
+            5600,
+            "https://stove.weava.kr/",
+        )
+        self.assertIsNotNone(game)
+        self.assertEqual(game["title"], "Don't Touch Mine")
+        self.assertEqual(game["game_id"], "106141")
+        self.assertEqual(game["original_price"], 5600)
+        self.assertEqual(game["final_price"], 0)
+        self.assertEqual(game["start_date"], "2026-12-02T00:00:00Z")
+        self.assertEqual(
+            notifier.eligibility_rejection_reason(
+                game, now=datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc)
+            ),
+            "eligible",
+        )
+
+    def test_configured_product_watchlist_checks_both_official_stores(self):
+        session = self.Session()
+        entries = [
+            {"store": "epic", "url": "https://store.epicgames.com/p/mafia-hotel-eaea4c", "platform": "Epic (PC)"},
+            {"store": "stove", "url": "https://store.onstove.com/en/games/106141", "platform": "STOVE (PC)", "original_price": 5600},
+        ]
+        with patch.object(notifier.config, "STORE_PRODUCT_WATCHLIST", entries, create=True):
+            games, complete = notifier.fetch_store_product_watchlist(session)
+        self.assertTrue(complete)
+        self.assertEqual({game["title"] for game in games}, {"MAFIA HOTEL", "Don't Touch Mine"})
+
+
+class ExternalRssDiscoveryTests(unittest.TestCase):
+    class Response:
+        status_code = 200
+        headers = {}
+
+        def __init__(self, xml):
+            self.text = xml
+            self.content = xml.encode("utf-8")
+
+        def raise_for_status(self):
+            return None
+
+    class Session:
+        def __init__(self, xml):
+            self.xml = xml
+            self.calls = []
+
+        def get(self, url, **kwargs):
+            self.calls.append(url)
+            return ExternalRssDiscoveryTests.Response(self.xml)
+
+    def test_rss_date_price_and_store_url_are_parsed(self):
+        text = "Offer valid to: 2026-12-07 06:13:00 UTC. Normally $12.99."
+        self.assertEqual(notifier._rss_expiry_value(text), "2026-12-07T06:13:00Z")
+        self.assertEqual(notifier._rss_original_price(text), 12.99)
+        self.assertEqual(
+            notifier._rss_store_urls("Claim: https://store.steampowered.com/app/12345"),
+            ["https://store.steampowered.com/app/12345"],
+        )
+
+    def test_independent_rss_discovers_active_free_game_on_supported_store(self):
+        xml = """<?xml version="1.0"?>
+        <rss version="2.0"><channel><item>
+          <title>Steam (Game, PC) - Example Free Game</title>
+          <link>https://store.steampowered.com/app/12345</link>
+          <description>Offer valid to: 2026-12-07 06:13:00 UTC. Normally $12.99.</description>
+          <guid>steam-example-12345</guid>
+        </item></channel></rss>"""
+        session = self.Session(xml)
+        with patch.object(
+            notifier.config, "FREE_GAME_RSS_FEEDS",
+            [{"name": "Mock free-to-keep feed", "url": "https://feeds.example.test/free.xml"}],
+            create=True,
+        ):
+            games, complete = notifier.fetch_free_game_rss_feeds(session)
+        self.assertTrue(complete)
+        self.assertEqual(len(games), 1)
+        self.assertEqual(games[0]["title"], "Example Free Game")
+        self.assertEqual(games[0]["platform"], "Steam (PC)")
+        self.assertEqual(games[0]["original_price"], 12.99)
+        self.assertEqual(games[0]["final_price"], 0)
+        self.assertEqual(games[0]["game_url"], "https://store.steampowered.com/app/12345")
+        self.assertEqual(
+            notifier.eligibility_rejection_reason(
+                games[0], now=datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc)
+            ),
+            "eligible",
+        )
+
 class EpicMobileTests(unittest.TestCase):
     def setUp(self):
         self.now = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
