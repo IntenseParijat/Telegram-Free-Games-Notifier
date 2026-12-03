@@ -2596,7 +2596,7 @@ def fetch_free_game_rss_feeds(session: requests.Session) -> tuple[list[dict[str,
             store_url = store_urls[0] if store_urls else ""
             if not store_url:
                 continue
-            platform = _gamerpower_platform_label("", {
+            platform = _gamerpower_platform_label(f"{title} {description}", {
                 "title": title,
                 "description": description,
                 "game_url": store_url,
