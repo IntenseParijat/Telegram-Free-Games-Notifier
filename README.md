@@ -1,6 +1,6 @@
 # Telegram Free Games Notifier
 
-Checks Epic's official PC promotions API, Epic's Android/iOS mobile storefront, FreeGameRadar for Steam/PlayStation/Xbox discovery, GamerPower GOG and mobile giveaways, and verified downloadable itch.io sales. It posts only verified, active, free-to-keep full games to Telegram using Telethon.
+Checks Epic's official PC promotions API, Epic's Android/iOS mobile storefront, a broad GamerPower full-game feed across PC/console/mobile stores, STOVE's recent free-game and price-change listings with official-page verification, FreeGameRadar for Steam/PlayStation/Xbox discovery, GamerPower GOG giveaways, and verified downloadable itch.io sales. It posts eligible free-to-keep full games to Telegram using Telethon.
 
 ## Setup
 
@@ -126,6 +126,18 @@ The notifier distinguishes Epic PC from Epic mobile by platform, not just by sto
 
 For itch.io, a title is not eligible merely because a card appears on the on-sale page or an API record says 100%. The live price must be explicitly present and exactly zero, the sale rate must be 100%, the normal price must be positive, the sale must still be active, and a downloadable native build must be available. HTML5-only browser games and any paid amount (including a 90%-off $0.80 price) are excluded.
 
+## Cross-platform giveaway discovery
+
+The notifier queries GamerPower's unfiltered `/giveaways?type=game&sort-by=date` feed in addition to its platform-specific sources. This is the broad discovery layer for PC, Epic, Steam, GOG, PlayStation, Xbox, Nintendo Switch, Android, iOS, DRM-free and itch.io offers. Store labels are inferred from the platform list and, when the provider only says "PC", from the giveaway title, description and store URL. Only full-game (`type=game`) records with a positive advertised value, a valid claim URL and a future expiry are accepted; DLC, loot, beta access, missing prices and expired records are rejected.
+
+The generic feed is a discovery source, not a replacement for store-native validation. Epic's official PC promotions and mobile Claim feeds remain enabled. When the same offer appears through multiple providers, the notifier merges records by stable IDs and by normalized game title + store family + matching offer window, retaining the higher-trust record and sending one notification.
+
+## STOVE giveaways
+
+STOVE does not expose a documented public giveaway feed comparable to Epic's promotions API. The notifier therefore uses the STOVE indie price monitor as a candidate-discovery source (recent new games and recent price reductions), but never treats that third-party price alone as proof. Candidates must be marked as a full `GAME` rather than `DEMO` or `DLC`, show a free/100%-off marker and a positive previous price, and then pass a live request to the official `store.onstove.com` product page. The official page must currently confirm `100% Off` before a record can qualify. If STOVE does not publish an end timestamp, the notification omits the expiry line and the next scheduled official-page check determines whether the discount is still active.
+
+The price-monitor site is an unofficial discovery aid and can lag or misstate prices; the official STOVE product page is the final eligibility check. A discovery or official-page request failure is logged and marks STOVE coverage as partial so a later run can retry.
+
 ## GOG giveaways
 
 The GOG feed is queried on every scheduled scan and is independent of the Epic PC and mobile promotions endpoints. 
@@ -178,7 +190,9 @@ Set the same environment variables used by the workflow before running locally.
 
 - Fetches Epic PC promotions from Epic's official `freeGamesPromotions` endpoint and verifies the active zero-price window.
 - Fetches Epic Android/iOS active Claim states from its mobile storefront API, with direct product fallback for known mobile SKUs.
-- Fetches active GOG full-game giveaways from GamerPower's dedicated GOG platform filter.
+- Fetches full-game giveaways from GamerPower's all-platform feed and its dedicated GOG filter.
+- Discovers STOVE free-game candidates and confirms 100% off on the official STOVE product page.
+- Infers storefront labels from giveaway content when generic feeds only report a device family such as PC.
 - Uses FreeGameRadar for Steam, PlayStation and Xbox discovery; unverified Epic aggregator rows are rejected.
 - Verifies itch.io 100%-off sales against the live amount and a downloadable native build; browser-only HTML5 pages are excluded.
 - Retries transient API failures and handles Telegram flood waits.
