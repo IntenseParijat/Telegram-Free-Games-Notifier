@@ -2183,6 +2183,474 @@ def fetch_itchio_games(session: requests.Session) -> tuple[list[dict[str, Any]],
     return games, scan_complete
 
 
+
+def _page_text_and_meta(page_html: str) -> tuple[str, str, str | None]:
+    """Extract readable text, document title and OpenGraph image from a store page."""
+    from html.parser import HTMLParser
+
+    class StorePageParser(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.in_title = False
+            self.title_parts: list[str] = []
+            self.text_parts: list[str] = []
+            self.meta: dict[str, str] = {}
+
+        def handle_starttag(self, tag, attrs):
+            attrs_dict = dict(attrs)
+            if tag == "title":
+                self.in_title = True
+            if tag == "meta":
+                key = str(attrs_dict.get("property") or attrs_dict.get("name") or "").casefold()
+                value = str(attrs_dict.get("content") or "").strip()
+                if key and value:
+                    self.meta[key] = value
+
+        def handle_endtag(self, tag):
+            if tag == "title":
+                self.in_title = False
+
+        def handle_data(self, data):
+            value = str(data or "").strip()
+            if not value:
+                return
+            self.text_parts.append(value)
+            if self.in_title:
+                self.title_parts.append(value)
+
+    parser = StorePageParser()
+    parser.feed(page_html or "")
+    title = (
+        parser.meta.get("og:title")
+        or parser.meta.get("twitter:title")
+        or " ".join(parser.title_parts)
+    )
+    title = re.sub(r"\s+", " ", html.unescape(title)).strip()
+    page_text = re.sub(r"\s+", " ", html.unescape(" ".join(parser.text_parts))).strip()
+    image = parser.meta.get("og:image") or parser.meta.get("twitter:image")
+    return page_text, title, valid_http_url(image)
+
+
+def _extract_epic_sale_end(page_text: str) -> str | None:
+    """Extract Epic's published sale-end timestamp without assuming a duration."""
+    patterns = (
+        r"sale\s+ends?\s+(\d{1,2}/\d{1,2}/\d{4}\s+at\s+\d{1,2}:\d{2}\s+[AP]M\s+UTC)",
+        r"offer\s+(?:ends?|expires?)\s*:?\s*(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:Z| UTC)?)",
+        r"free\s+until\s*:?\s*(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:Z| UTC)?)",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, page_text, re.I)
+        if match:
+            parsed = _parse_offer_datetime(match.group(1), date_only_end=True)
+            if parsed is not None:
+                return parsed.isoformat().replace("+00:00", "Z")
+    return None
+
+
+def _verify_epic_product_page(
+    session: requests.Session,
+    product_url: str,
+    platform: str = "Epic (PC)",
+) -> dict[str, Any] | None:
+    """Accept an Epic listing only when its live product page proves 100%-off Base Game."""
+    headers = {
+        "Accept": "text/html,application/xhtml+xml,application/json",
+        "User-Agent": "Mozilla/5.0 (compatible; Telegram-Free-Games-Notifier/1.0)",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
+    }
+    response = session.get(product_url, headers=headers, timeout=REQUEST_TIMEOUT)
+    response.raise_for_status()
+    page_text, page_title, image_url = _page_text_and_meta(response.text)
+    title = re.sub(r"\s*\|\s*Epic Games Store\s*$", "", page_title, flags=re.I).strip()
+    combined = f"{page_title} {page_text}"
+
+    if not re.search(r"\bBase Game\b", combined, re.I):
+        log.info("Epic product check skipped %s: official page does not identify a Base Game", product_url)
+        return None
+
+    # Require an explicit zero-price marker in the same short section as the
+    # 100% discount. A generic "100%" in system requirements is not sufficient.
+    sale_match = re.search(
+        r"(?:-\s*100\s*%|100\s*%\s*off)(.{0,220})",
+        page_text,
+        re.I,
+    )
+    if not sale_match or not re.search(r"\bfree\b|\$\s*0(?:\.00)?\b", sale_match.group(1), re.I):
+        log.info("Epic product check skipped %s: official page does not confirm an active 100%%-off/free price", title or product_url)
+        return None
+
+    price_candidates = re.findall(
+        r"(?:US\$|CA\$|A\$|[$€£₹₩])\s*[0-9][0-9,.]*",
+        sale_match.group(1),
+        re.I,
+    )
+    original_price = 0.0
+    for raw_price in price_candidates:
+        parsed = _parse_price_display(re.sub(r"^(?:US|CA|A)\$", "$", raw_price, flags=re.I))
+        if parsed > 0:
+            original_price = parsed
+            break
+    if original_price <= 0:
+        log.info("Epic product check skipped %s: no positive struck-through/original price found", title or product_url)
+        return None
+
+    end_value = _extract_epic_sale_end(page_text)
+    from datetime import datetime, timezone
+    end_at = _parse_offer_datetime(end_value, date_only_end=True) if end_value else None
+    if end_at is None or end_at <= datetime.now(timezone.utc):
+        log.info("Epic product check skipped %s: official sale end missing or expired (%r)", title or product_url, end_value)
+        return None
+
+    path_match = re.search(r"/p/([^/?#]+)", urlparse(product_url).path, re.I)
+    slug = path_match.group(1) if path_match else _normalised_text(title).replace(" ", "-")
+    campaign_id = f"{slug}:until:{end_at.strftime('%Y%m%dT%H%M%SZ')}"
+    log.info(
+        "Epic official product page qualified %s: original=%s, final=0, ends=%s",
+        title, original_price, end_value,
+    )
+    return {
+        "title": title or slug,
+        "description": "",
+        "platform": platform,
+        "game_id": campaign_id,
+        "id": campaign_id,
+        "is_free": True,
+        "original_price": original_price,
+        "final_price": 0,
+        "discount_price": 0,
+        "discount_percent": 100,
+        "currency": None,
+        "start_date": None,
+        "end_date": end_value,
+        "game_url": product_url,
+        "image_url": image_url,
+        "type": "BASE_GAME",
+        "offer_type": "BASE_GAME",
+        "source": "Epic Games Store official product page verified 100% off",
+        "source_url": product_url,
+    }
+
+
+def _verify_stove_product_page(
+    session: requests.Session,
+    product_url: str,
+    original_price: Any,
+    discovery_url: str = "https://stove.weava.kr/",
+    start_date: str | None = None,
+) -> dict[str, Any] | None:
+    """Verify a STOVE product's current 100%-off state on its official page."""
+    from datetime import datetime, timezone
+
+    response = session.get(
+        product_url,
+        headers={
+            "Accept": "text/html,application/xhtml+xml",
+            "User-Agent": "Mozilla/5.0 (compatible; Telegram-Free-Games-Notifier/1.0)",
+            "Cache-Control": "no-cache",
+        },
+        timeout=REQUEST_TIMEOUT,
+    )
+    response.raise_for_status()
+    official_title, image_url, end_value = _stove_page_title_and_metadata(response.text)
+    page_text, page_title, _ = _page_text_and_meta(response.text)
+    title_evidence = f"{official_title} {page_title} {page_text}".casefold()
+    if not re.search(r"100\s*%\s*off|100\s*%\s*할인", title_evidence):
+        log.info("STOVE product check skipped %s: official page does not confirm 100%% off", product_url)
+        return None
+
+    try:
+        normal_price = float(original_price)
+    except (TypeError, ValueError):
+        normal_price = _parse_price_display(original_price)
+    if normal_price <= 0:
+        log.info("STOVE product check skipped %s: positive original price is unavailable", product_url)
+        return None
+
+    end_at = _parse_offer_datetime(end_value, date_only_end=True) if end_value else None
+    if end_value and (end_at is None or end_at <= datetime.now(timezone.utc)):
+        log.info("STOVE product check skipped %s: official expiry is invalid/expired (%r)", product_url, end_value)
+        return None
+
+    id_match = re.search(r"/games/(\d+)(?:[/?#]|$)", urlparse(product_url).path, re.I)
+    if not id_match:
+        log.warning("STOVE watchlist entry has no product ID: %s", product_url)
+        return None
+    product_id = id_match.group(1)
+    release_start = start_date
+    if not release_start:
+        release_match = re.search(r"\bRelease\s+(\d{4})\.(\d{2})\.(\d{2})\b", page_text, re.I)
+        if release_match:
+            release_start = f"{release_match.group(1)}-{release_match.group(2)}-{release_match.group(3)}T00:00:00Z"
+
+    return {
+        "title": re.sub(r"\s*\|\s*STOVE\s*$", "", official_title, flags=re.I).replace(" Discount | 100% Off", "").strip() or product_id,
+        "description": "",
+        "platform": "STOVE (PC)",
+        "game_id": product_id,
+        "id": product_id,
+        "is_free": True,
+        "original_price": normal_price,
+        "final_price": 0,
+        "discount_price": 0,
+        "discount_percent": 100,
+        "currency": "KRW",
+        "start_date": release_start,
+        "end_date": end_value,
+        "game_url": product_url,
+        "image_url": image_url,
+        "type": "BASE_GAME",
+        "offer_type": "BASE_GAME",
+        "source": "STOVE official product page verified 100% off",
+        "source_url": discovery_url,
+    }
+
+
+def fetch_store_product_watchlist(session: requests.Session) -> tuple[list[dict[str, Any]], bool]:
+    """Recheck user-configured product URLs against live store pages every run."""
+    discovered: list[dict[str, Any]] = []
+    complete = True
+    entries = getattr(config, "STORE_PRODUCT_WATCHLIST", [])
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        store = str(entry.get("store") or "").strip().casefold()
+        url = valid_http_url(entry.get("url"))
+        if not url:
+            log.warning("Skipping malformed direct product watchlist entry: %r", entry)
+            complete = False
+            continue
+        try:
+            if store == "epic":
+                record = _verify_epic_product_page(
+                    session, url, str(entry.get("platform") or "Epic (PC)")
+                )
+            elif store == "stove":
+                record = _verify_stove_product_page(
+                    session,
+                    url,
+                    entry.get("original_price"),
+                    str(entry.get("discovery_url") or "https://stove.weava.kr/"),
+                    entry.get("start_date"),
+                )
+            else:
+                log.warning("Unsupported direct watchlist store %r for %s", store, url)
+                complete = False
+                continue
+        except (requests.RequestException, ValueError) as exc:
+            log.warning("Direct %s product verification failed for %s: %s", store, url, exc)
+            complete = False
+            continue
+        if record:
+            discovered.append(record)
+
+    log.info(
+        "Direct store product watchlist: %s configured, %s currently verified free full games, complete=%s",
+        len(entries), len(discovered), complete,
+    )
+    return discovered, complete
+
+
+def _rss_item_fields(item: ET.Element) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for child in list(item):
+        key = child.tag.rsplit("}", 1)[-1].casefold()
+        if key == "link":
+            value = child.attrib.get("href") or "".join(child.itertext())
+        else:
+            value = "".join(child.itertext())
+        if value:
+            fields[key] = html.unescape(value.strip())
+    if not fields.get("link"):
+        for child in list(item):
+            if child.tag.rsplit("}", 1)[-1].casefold() == "link":
+                fields["link"] = str(child.attrib.get("href") or child.text or "").strip()
+                break
+    return fields
+
+
+def _rss_expiry_value(text_value: str) -> str | None:
+    patterns = (
+        r"(?:offer\s+valid\s+to|valid\s+to|offer\s+ends?|sale\s+ends?|free\s+until|expires?|end\s+date)\s*:?\s*(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:Z| UTC)?)",
+        r"(?:offer\s+valid\s+to|valid\s+to|offer\s+ends?|sale\s+ends?|free\s+until|expires?)\s*:?\s*(\d{1,2}/\d{1,2}/\d{4}\s+at\s+\d{1,2}:\d{2}\s+[AP]M\s+UTC)",
+        r"(?:offer\s+valid\s+to|valid\s+to|offer\s+ends?|sale\s+ends?|free\s+until|expires?)\s*:?\s*((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+\d{4}(?:\s+\d{1,2}:\d{2}\s+[AP]M\s+UTC)?)",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, text_value, re.I)
+        if match:
+            parsed = _parse_offer_datetime(match.group(1), date_only_end=True)
+            if parsed is not None:
+                return parsed.isoformat().replace("+00:00", "Z")
+    return None
+
+
+def _rss_original_price(text_value: str) -> float:
+    matches = re.findall(
+        r"(?:US\\$|CA\\$|A\\$|[$€£₹₩])\\s*[0-9][0-9,.]*",
+        text_value,
+        re.I,
+    )
+    for raw_price in matches:
+        normalized = re.sub(r"^(?:US|CA|A)\\$", "$", raw_price, flags=re.I)
+        amount = _parse_price_display(normalized)
+        if amount > 0:
+            return amount
+    return 0.0
+
+
+def _rss_store_urls(text_value: str) -> list[str]:
+    candidates = re.findall(r"https?://[^\\s<>\\\"']+", text_value, re.I)
+    store_patterns = (
+        r"https?://(?:www\\.)?store\\.epicgames\\.com/(?:[a-z]{2}-[a-z]{2}/)?p/[a-z0-9-]+",
+        r"https?://(?:www\\.)?store\\.onstove\\.com/(?:en|ko)/games/\\d+",
+        r"https?://(?:www\\.)?gog\\.com/(?:[a-z]{2}/)?game/[a-z0-9_-]+",
+        r"https?://store\\.steampowered\\.com/app/\\d+",
+        r"https?://[a-z0-9-]+\\.itch\\.io/[a-z0-9-]+",
+    )
+    urls: list[str] = []
+    for candidate in candidates:
+        clean = candidate.rstrip(").,;]}>")
+        if any(re.match(pattern, clean, re.I) for pattern in store_patterns):
+            if clean not in urls:
+                urls.append(clean)
+    return urls
+
+
+def fetch_free_game_rss_feeds(session: requests.Session) -> tuple[list[dict[str, Any]], bool]:
+    """Use independent tracker feeds for discovery, then verify supported stores."""
+    from datetime import datetime, timezone
+    from email.utils import parsedate_to_datetime
+
+    discovered: list[dict[str, Any]] = []
+    complete = True
+    feeds = getattr(config, "FREE_GAME_RSS_FEEDS", [])
+    headers = {
+        "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml",
+        "User-Agent": "Mozilla/5.0 (compatible; Telegram-Free-Games-Notifier/1.0)",
+        "Cache-Control": "no-cache",
+    }
+
+    for feed in feeds:
+        if not isinstance(feed, dict):
+            continue
+        feed_name = str(feed.get("name") or "External RSS")
+        feed_url = valid_http_url(feed.get("url"))
+        if not feed_url:
+            complete = False
+            log.warning("Skipping malformed RSS feed configuration: %r", feed)
+            continue
+
+        try:
+            response = session.get(feed_url, headers=headers, timeout=REQUEST_TIMEOUT)
+            response.raise_for_status()
+            root = ET.fromstring(response.content or response.text)
+        except (requests.RequestException, ET.ParseError, ValueError) as exc:
+            complete = False
+            log.warning("%s RSS feed unavailable or invalid: %s", feed_name, exc)
+            continue
+
+        items = [
+            element for element in root.iter()
+            if element.tag.rsplit("}", 1)[-1].casefold() in {"item", "entry"}
+        ]
+        qualified = 0
+        for item in items:
+            fields = _rss_item_fields(item)
+            title = str(fields.get("title") or "").strip()
+            description = " ".join(
+                fields.get(key, "")
+                for key in ("description", "summary", "content", "encoded")
+            )
+            combined = f"{title} {description}"
+            if not title:
+                continue
+
+            classification = _normalised_text(combined)
+            excluded_markers = (
+                " dlc", "demo", "playtest", "beta", "loot", "in game item",
+                "free weekend", "subscription", "game pass", "points shop",
+            )
+            if any(marker in f" {classification}" for marker in excluded_markers):
+                continue
+            if not re.search(r"\\bgame\\b", classification):
+                continue
+
+            end_value = _rss_expiry_value(combined)
+            end_at = _parse_offer_datetime(end_value, date_only_end=True) if end_value else None
+            if end_at is None or end_at <= datetime.now(timezone.utc):
+                continue
+
+            original_price = _rss_original_price(combined)
+            if original_price <= 0:
+                continue
+
+            store_urls = _rss_store_urls(f"{fields.get('link', '')} {combined}")
+            store_url = store_urls[0] if store_urls else ""
+            if not store_url:
+                continue
+            platform = _gamerpower_platform_label("", {
+                "title": title,
+                "description": description,
+                "game_url": store_url,
+                "url": store_url,
+            })
+            if not platform:
+                continue
+
+            family = _platform_family(platform)
+            if family == "epic":
+                # Third-party RSS is discovery only. Epic itself must prove the
+                # current zero-price Base Game and the live end time.
+                game = _verify_epic_product_page(session, store_url, platform)
+                if not game:
+                    continue
+            elif family == "stove":
+                game = _verify_stove_product_page(
+                    session, store_url, original_price, feed_url
+                )
+                if not game:
+                    continue
+            else:
+                guid = fields.get("guid") or fields.get("id") or store_url
+                published = fields.get("pubdate") or fields.get("published") or ""
+                try:
+                    published_at = parsedate_to_datetime(published) if published else None
+                    if published_at is not None and published_at.tzinfo is None:
+                        published_at = published_at.replace(tzinfo=timezone.utc)
+                    start_value = published_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z") if published_at else None
+                except (TypeError, ValueError, OverflowError):
+                    start_value = None
+                identifier = re.sub(r"[^a-z0-9]+", "-", _normalised_text(guid)).strip("-")[:120] or _normalised_text(title)
+                game = {
+                    "title": _canonical_game_title(title),
+                    "description": description[:1200],
+                    "platform": platform,
+                    "game_id": identifier,
+                    "id": identifier,
+                    "is_free": True,
+                    "original_price": original_price,
+                    "final_price": 0,
+                    "discount_price": 0,
+                    "discount_percent": 100,
+                    "start_date": start_value,
+                    "end_date": end_value,
+                    "game_url": store_url,
+                    "image_url": None,
+                    "type": "BASE_GAME",
+                    "offer_type": "BASE_GAME",
+                    "source": f"{feed_name} RSS full-game discovery",
+                    "source_url": feed_url,
+                }
+
+            discovered.append(game)
+            qualified += 1
+
+        log.info("%s RSS feed: %s entries, %s active free-to-keep games qualified", feed_name, len(items), qualified)
+
+    log.info("External RSS discovery: %s configured feeds, %s qualified offers, complete=%s", len(feeds), len(discovered), complete)
+    return discovered, complete
+
+
 def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
     """Fetch every store independently, then mobile sources, preserving partial results."""
     # Epic PC is read from Epic's official active-promotions feed below.
