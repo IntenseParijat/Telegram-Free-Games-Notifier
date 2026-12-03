@@ -442,10 +442,83 @@ class StoreProductWatchlistTests(unittest.TestCase):
                 return StoreProductWatchlistTests.Response(StoreProductWatchlistTests.STOVE_PAGE)
             raise AssertionError(f"Unexpected URL: {url}")
 
+    def test_epic_catalog_graphql_fallback_verifies_product_when_html_returns_403(self):
+        class JsonResponse:
+            def raise_for_status(self):
+                return None
+            def json(self):
+                return {
+                    "data": {
+                        "Catalog": {
+                            "searchStore": {
+                                "elements": [{
+                                    "title": "MAFIA HOTEL",
+                                    "id": "mafia-offer-id",
+                                    "namespace": "mafia-namespace",
+                                    "productSlug": "mafia-hotel-eaea4c",
+                                    "description": "MAFIA HOTEL",
+                                    "categories": [{"path": "games/pc"}],
+                                    "keyImages": [{"type": "OfferImageWide", "url": "https://cdn.example.test/mafia.jpg"}],
+                                    "price": {"totalPrice": {
+                                        "discountPrice": 0,
+                                        "originalPrice": 199,
+                                        "currencyCode": "USD",
+                                        "currencyInfo": {"decimals": 2},
+                                    }},
+                                    "promotions": {"promotionalOffers": [{
+                                        "promotionalOffers": [{
+                                            "startDate": "2026-12-01T16:00:00Z",
+                                            "endDate": "2026-12-07T06:13:00Z",
+                                            "discountSetting": {
+                                                "discountType": "PERCENTAGE",
+                                                "discountPercentage": 100,
+                                            },
+                                        }],
+                                    }]},
+                                }],
+                                "paging": {"count": 1, "total": 1},
+                            },
+                        },
+                    },
+                }
+
+        class Session:
+            def __init__(self):
+                self.posted = None
+
+            def get(self, url, **kwargs):
+                response = notifier.requests.Response()
+                response.status_code = 403
+                response.url = url
+                raise notifier.requests.HTTPError("403 Forbidden", response=response)
+
+            def post(self, url, json=None, **kwargs):
+                self.posted = {"url": url, "json": json, "kwargs": kwargs}
+                return JsonResponse()
+
+        session = Session()
+        fixed_now = datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc)
+        game = notifier._verify_epic_product_page(
+            session,
+            "https://store.epicgames.com/p/mafia-hotel-eaea4c",
+            now=fixed_now,
+        )
+
+        self.assertIsNotNone(game)
+        self.assertEqual(game["title"], "MAFIA HOTEL")
+        self.assertEqual(game["original_price"], 1.99)
+        self.assertEqual(game["final_price"], 0)
+        self.assertEqual(game["end_date"], "2026-12-07T06:13:00Z")
+        self.assertEqual(game["source"], "Epic Games Store official product page verified 100% off")
+        self.assertEqual(session.posted["url"], notifier.EPIC_STORE_GRAPHQL_URL)
+        self.assertEqual(session.posted["json"]["variables"]["keywords"], "mafia hotel")
+
     def test_mafia_hotel_is_verified_from_current_epic_product_page(self):
         session = self.Session()
         game = notifier._verify_epic_product_page(
-            session, "https://store.epicgames.com/p/mafia-hotel-eaea4c"
+            session,
+            "https://store.epicgames.com/p/mafia-hotel-eaea4c",
+            now=datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc),
         )
         self.assertIsNotNone(game)
         self.assertEqual(game["title"], "MAFIA HOTEL")
@@ -498,7 +571,9 @@ class StoreProductWatchlistTests(unittest.TestCase):
             {"store": "stove", "url": "https://store.onstove.com/en/games/106141", "platform": "STOVE (PC)", "original_price": 5600},
         ]
         with patch.object(notifier.config, "STORE_PRODUCT_WATCHLIST", entries, create=True):
-            games, complete = notifier.fetch_store_product_watchlist(session)
+            games, complete = notifier.fetch_store_product_watchlist(
+                session, now=datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc)
+            )
         self.assertTrue(complete)
         self.assertEqual({game["title"] for game in games}, {"MAFIA HOTEL", "Don't Touch Mine"})
 
