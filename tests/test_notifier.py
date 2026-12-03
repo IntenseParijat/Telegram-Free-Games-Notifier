@@ -533,6 +533,24 @@ class ExternalRssDiscoveryTests(unittest.TestCase):
             ["https://store.steampowered.com/app/12345"],
         )
 
+    def test_rss_rejects_regular_discount_without_free_or_giveaway_claim(self):
+        xml = """<?xml version="1.0"?>
+        <rss version="2.0"><channel><item>
+          <title>Steam (Game, PC) - Example Discount Game</title>
+          <link>https://store.steampowered.com/app/12345</link>
+          <description>Offer valid to: 2026-12-07 06:13:00 UTC. Normally $12.99.</description>
+          <guid>steam-discount-12345</guid>
+        </item></channel></rss>"""
+        session = self.Session(xml)
+        with patch.object(
+            notifier.config, "FREE_GAME_RSS_FEEDS",
+            [{"name": "Mock sale feed", "url": "https://feeds.example.test/sales.xml"}],
+            create=True,
+        ):
+            games, complete = notifier.fetch_free_game_rss_feeds(session)
+        self.assertTrue(complete)
+        self.assertEqual(games, [])
+
     def test_independent_rss_discovers_active_free_game_on_supported_store(self):
         xml = """<?xml version="1.0"?>
         <rss version="2.0"><channel><item>
