@@ -2699,6 +2699,90 @@ def _verify_stove_product_page(
     }
 
 
+def _verify_itch_product_page(
+    session: requests.Session,
+    product_url: str,
+    now=None,
+) -> dict[str, Any] | None:
+    """Verify an itch.io product through its live data.json price and build metadata."""
+    from datetime import datetime, timezone
+
+    parsed_url = urlparse(product_url)
+    host = (parsed_url.hostname or "").casefold()
+    if not host.endswith(".itch.io") or host == "itch.io":
+        log.warning("Skipping invalid itch.io product URL: %s", product_url)
+        return None
+
+    data_url = product_url.rstrip("/") + "/data.json"
+    response = session.get(
+        data_url,
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "Mozilla/5.0 (compatible; Telegram-Free-Games-Notifier/1.0)",
+            "Cache-Control": "no-cache",
+        },
+        timeout=STORE_PAGE_TIMEOUT,
+    )
+    response.raise_for_status()
+    data = response.json()
+    if not isinstance(data, dict) or data.get("errors"):
+        log.info("itch.io skipped %s: product data endpoint returned an invalid payload", product_url)
+        return None
+
+    price_ok, price_reason, current_price, original_price = _itch_offer_price_check(data)
+    if not price_ok:
+        log.info(
+            "itch.io skipped %s: %s (current=%r, original=%r, sale=%r)",
+            data.get("title") or product_url,
+            price_reason,
+            data.get("price"),
+            data.get("original_price"),
+            (data.get("sale") or {}).get("rate") if isinstance(data.get("sale"), dict) else None,
+        )
+        return None
+
+    sale = data.get("sale") or {}
+    end_value = sale.get("end_date")
+    now_at = now or datetime.now(timezone.utc)
+    if now_at.tzinfo is None:
+        now_at = now_at.replace(tzinfo=timezone.utc)
+    end_at = _parse_offer_datetime(end_value)
+    if end_at is None or end_at <= now_at.astimezone(timezone.utc):
+        log.info("itch.io skipped %s: sale end is missing or expired (%r)", data.get("title"), end_value)
+        return None
+
+    if not _itch_has_downloadable_build(data):
+        log.info("itch.io skipped %s: no verified downloadable native build", data.get("title") or product_url)
+        return None
+
+    title = str(data.get("title") or product_url).strip()
+    game_id = str(data.get("id") or _normalised_text(title))
+    log.info(
+        "itch.io official product verified %s: current=%s, original=%s, ends=%s",
+        title, current_price, original_price, end_value,
+    )
+    return {
+        "title": title,
+        "description": str(data.get("short_text") or data.get("description") or ""),
+        "platform": "itch.io",
+        "game_id": game_id,
+        "id": game_id,
+        "is_free": True,
+        "original_price": original_price,
+        "final_price": 0,
+        "discount_price": 0,
+        "discount_percent": 100,
+        "start_date": sale.get("start_date"),
+        "end_date": end_value,
+        "game_url": product_url.rstrip("/"),
+        "image_url": valid_http_url(data.get("cover_image")),
+        "type": "BASE_GAME",
+        "offer_type": "BASE_GAME",
+        "source": "itch.io active 100% downloadable sale",
+        "source_url": product_url.rstrip("/"),
+    }
+
+
 def fetch_store_product_watchlist(session: requests.Session, now=None) -> tuple[list[dict[str, Any]], bool]:
     """Recheck user-configured product URLs against live store pages every run."""
     discovered: list[dict[str, Any]] = []
@@ -2726,6 +2810,8 @@ def fetch_store_product_watchlist(session: requests.Session, now=None) -> tuple[
                     str(entry.get("discovery_url") or "https://stove.weava.kr/"),
                     entry.get("start_date"),
                 )
+            elif store == "itch":
+                record = _verify_itch_product_page(session, url, now=now)
             else:
                 log.warning("Unsupported direct watchlist store %r for %s", store, url)
                 complete = False
