@@ -347,20 +347,16 @@ def merge_game_metadata(primary: dict[str, Any], secondary: dict[str, Any]) -> d
 
 
 def _canonical_game_title(value: Any) -> str:
-    """Normalize provider suffixes and platform labels to one base game title."""
+    """Normalize provider suffixes without changing the core game title."""
     title = _normalised_text(value)
-    # Repeatedly remove provider/platform descriptions, e.g.
-    # "Knightica (Epic Games) Giveaway" -> "knightica".
     suffix_patterns = (
-        r"\s+mobile\s+giveaway$",
-        r"\s+epic\s+games\s+giveaway$",
-        r"\s+epic\s+giveaway$",
-        r"\s+giveaway$",
-        r"\s+mobile$",
-        r"\s+android$",
-        r"\s+ios$",
-        r"\s+epic\s+games$",
-        r"\s+epic$",
+        r"\\s+mobile\\s+giveaway$",
+        r"\\s+(?:epic games store|epic games|epic|steam|gog|stove|playstation|ps4|ps5|xbox|nintendo switch|switch|prime gaming|ubisoft connect|itch io|drm free)\\s+giveaway$",
+        r"\\s+giveaway$",
+        r"\\s+(?:epic games store|epic games|epic|steam|gog|stove|playstation|ps4|ps5|xbox|nintendo switch|switch|prime gaming|ubisoft connect|itch io|drm free)$",
+        r"\\s+mobile$",
+        r"\\s+android$",
+        r"\\s+ios$",
     )
     changed = True
     while changed:
@@ -371,6 +367,7 @@ def _canonical_game_title(value: Any) -> str:
                 title = normalized
                 changed = True
     return title
+
 
 
 
@@ -510,19 +507,73 @@ GAMERPOWER_API_URL = "https://www.gamerpower.com/api/giveaways"
 
 
 def _gamerpower_platform_label(raw_platforms: Any, item: dict[str, Any]) -> str:
-    """Map GamerPower's platform list to a stable, human-readable store label."""
+    """Map the giveaway's explicit platform labels and store URLs to stable labels."""
     raw = str(raw_platforms or "")
-    details = " ".join(
+    detail_parts = [
         str(item.get(field) or "")
-        for field in ("title", "description", "instructions", "open_giveaway_url", "gamerpower_url")
-    )
+        for field in (
+            "title", "description", "instructions", "open_giveaway_url",
+            "open_giveaway", "gamerpower_url", "game_url", "url",
+        )
+    ]
+    details = " ".join(detail_parts)
     normalized = _normalised_text(raw)
     detail_text = _normalised_text(details)
+    all_text = f"{normalized} {detail_text}"
+
+    # A direct store domain is a stronger signal than a generic "PC" label.
+    store_url_signals = {
+        "store.onstove.com": "stove",
+        "onstove.com": "stove",
+        "store.epicgames.com": "epic",
+        "epicgames.com": "epic",
+        "steampowered.com": "steam",
+        "steamcommunity.com": "steam",
+        "gog.com": "gog",
+        "itch.io": "itch",
+        "primegaming.com": "prime",
+        "gaming.amazon.com": "prime",
+        "ubisoft.com": "ubisoft",
+        "playstation.com": "playstation",
+        "xbox.com": "xbox",
+        "nintendo.com": "nintendo",
+    }
+    url_stores = {
+        store for domain, store in store_url_signals.items()
+        if domain in details.casefold()
+    }
 
     has_pc = bool(re.search(r"\bpc\b|windows", normalized))
     has_android = "android" in normalized
     has_ios = bool(re.search(r"\bios\b", normalized))
     has_mobile = has_android or has_ios
+
+    has_epic = "epic" in normalized or "epic" in url_stores
+    has_stove = (
+        "stove" in normalized or "onstove" in normalized
+        or "stove" in url_stores
+        or "store onstove com" in detail_text
+    )
+    has_steam = "steam" in normalized or "steam" in url_stores
+    has_gog = bool(re.search(r"\bgog\b", normalized)) or "gog" in url_stores
+    has_ps = (
+        "playstation" in normalized or "ps4" in normalized or "ps5" in normalized
+        or "playstation" in url_stores
+    )
+    has_xbox = "xbox" in normalized or "xbox" in url_stores
+    has_switch = (
+        "switch" in normalized or "nintendo" in normalized
+        or "nintendo" in url_stores
+    )
+    has_itch = "itch io" in normalized or "itch" in url_stores
+    has_prime = (
+        "prime gaming" in normalized or "prime gaming" in detail_text
+        or "prime" in url_stores
+    )
+    has_ubisoft = "ubisoft" in normalized or "ubisoft" in url_stores
+    has_battlenet = "battle net" in normalized or "battlenet" in normalized
+    has_ea = "origin" in normalized or "ea app" in normalized
+    has_drm_free = "drm free" in normalized
 
     labels: list[str] = []
 
@@ -530,29 +581,12 @@ def _gamerpower_platform_label(raw_platforms: Any, item: dict[str, Any]) -> str:
         if value not in labels:
             labels.append(value)
 
-    has_epic = "epic games store" in normalized or bool(re.search(r"\bepic\b", normalized))
-    has_stove = "stove" in normalized or "store onstove com" in detail_text or "stove" in detail_text
-    has_steam = "steam" in normalized or "steam" in detail_text
-    has_gog = bool(re.search(r"\bgog\b", normalized))
-    has_ps = "playstation" in normalized or "ps4" in normalized or "ps5" in normalized
-    has_xbox = "xbox" in normalized
-    has_switch = "switch" in normalized or "nintendo" in normalized
-    has_itch = "itch io" in normalized or "itch io" in detail_text
-    has_prime = "prime gaming" in normalized or "prime gaming" in detail_text
-    has_ubisoft = "ubisoft" in normalized or "ubisoft" in detail_text
-    has_battlenet = "battle net" in normalized or "battlenet" in normalized
-    has_ea = "origin" in normalized or "ea app" in normalized
-    has_drm_free = "drm free" in normalized
-
     mobile_suffix = ", ".join(
         label for label, present in (("Android", has_android), ("iOS", has_ios)) if present
     )
     if has_epic:
-        if has_mobile:
-            suffix = ", ".join(x for x in (("PC" if has_pc else ""), mobile_suffix) if x)
-            add(f"Epic ({suffix})" if suffix else "Epic")
-        else:
-            add("Epic (PC)" if has_pc else "Epic")
+        suffix = ", ".join(x for x in (("PC" if has_pc else ""), mobile_suffix) if x)
+        add(f"Epic ({suffix})" if suffix else "Epic")
     if has_stove:
         add("STOVE (PC)" if has_pc else "STOVE")
     if has_steam:
@@ -582,20 +616,17 @@ def _gamerpower_platform_label(raw_platforms: Any, item: dict[str, Any]) -> str:
         add("Android")
     if not has_epic and has_ios:
         add("iOS")
-    if has_pc and not any((
-        has_epic, has_stove, has_steam, has_gog, has_prime, has_ubisoft,
-        has_battlenet, has_ea, has_itch, has_drm_free,
-    )):
+    if has_pc and not labels:
         add("PC")
 
     if not labels:
-        # Preserve an unfamiliar platform rather than silently dropping a
-        # valid full-game giveaway. Its original label remains visible for audit.
+        # Preserve unfamiliar labels so new platforms are not silently dropped.
         for piece in re.split(r"[,;|+]", raw):
             cleaned = piece.strip()
             if cleaned:
                 add(cleaned[:1].upper() + cleaned[1:])
     return ", ".join(labels)
+
 
 
 def fetch_gamerpower_all_platform_games(
