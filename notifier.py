@@ -375,22 +375,59 @@ def _canonical_game_title(value: Any) -> str:
 
 
 def _platform_family(value: Any) -> str:
-    """Classify a storefront/platform label without collapsing Epic mobile into Epic PC."""
+    """Classify a store/platform label across PC, console and mobile ecosystems."""
     text = _normalised_text(value)
     tokens = set(text.split())
-    # Platform must take precedence over storefront brand. "Epic (Android)"
-    # is an Epic storefront offer for mobile, not an Epic PC listing.
+    # Device type takes precedence: Epic Android/iOS offers are not PC giveaways.
     if tokens.intersection({"android", "ios", "mobile"}):
         return "mobile"
     if "steam" in tokens:
         return "steam"
+    if "gog" in tokens:
+        return "gog"
+    if "stove" in tokens or "onstove" in tokens:
+        return "stove"
     if "playstation" in tokens or tokens.intersection({"ps4", "ps5"}):
         return "playstation"
     if "xbox" in tokens:
         return "xbox"
+    if "switch" in tokens or "nintendo" in tokens:
+        return "switch"
     if "epic" in tokens or "egs" in tokens:
         return "epic"
+    if "itch" in tokens:
+        return "itch.io"
+    if "prime" in tokens and "gaming" in tokens:
+        return "prime-gaming"
+    if "ubisoft" in tokens:
+        return "ubisoft"
+    if "battlenet" in tokens or ("battle" in tokens and "net" in tokens):
+        return "battlenet"
+    if "ea" in tokens or "origin" in tokens:
+        return "ea"
+    if "drm" in tokens and "free" in tokens:
+        return "drm-free"
+    if "pc" in tokens or "windows" in tokens:
+        return "pc"
     return text
+
+
+def _source_priority(game: dict[str, Any]) -> int:
+    """Prefer authoritative store data, then broad curated giveaway data, then discovery."""
+    source = _normalised_text(game.get("source"))
+    if (
+        "epic games store official pc promotions" in source
+        or "epic mobile storefront" in source
+        or "itch io active 100 downloadable sale" in source
+    ):
+        return 100
+    if "gamerpower" in source:
+        return 80
+    if "freegameradar" in source:
+        return 50
+    return 40
+
+
 
 
 def _is_authoritative_epic_record(game: dict[str, Any]) -> bool:
@@ -403,39 +440,33 @@ def _is_authoritative_epic_record(game: dict[str, Any]) -> bool:
 
 
 def _merge_duplicate_offer(existing: dict[str, Any], incoming: dict[str, Any]) -> None:
-    """Merge duplicate providers without allowing unverified metadata to replace store truth."""
-    existing_authoritative = _is_authoritative_epic_record(existing)
-    incoming_authoritative = _is_authoritative_epic_record(incoming)
+    """Merge provider duplicates while retaining the highest-trust offer record."""
+    existing_priority = _source_priority(existing)
+    incoming_priority = _source_priority(incoming)
     merged_platform = merge_platform_labels(existing.get("platform"), incoming.get("platform"))
 
-    if incoming_authoritative and not existing_authoritative:
-        # Replace offer state as well as display metadata. This is critical when
-        # FreeGameRadar reports the same Epic ID first with stale/missing dates.
-        authoritative_fields = (
+    if incoming_priority > existing_priority:
+        # A higher-trust provider may repair stale IDs, prices and offer dates
+        # from an earlier discovery-only record.
+        offer_fields = (
             "title", "description", "image_url", "game_url", "platform",
-            "game_id", "id", "is_free", "original_price", "final_price",
+            "game_id", "id", "is_free", "original_price", "worth", "final_price",
             "discount_price", "discount_percent", "currency", "start_date",
             "end_date", "type", "offer_type", "source", "source_url",
             "epic_offer_id",
         )
-        for field in authoritative_fields:
+        for field in offer_fields:
             if incoming.get(field) not in (None, ""):
                 existing[field] = incoming[field]
         existing["platform"] = incoming.get("platform") or merged_platform
         return
 
-    existing["platform"] = merged_platform
-    if existing_authoritative:
-        # An aggregator may fill blanks but cannot overwrite a verified offer.
-        for field in ("description", "image_url", "game_url"):
-            if existing.get(field) in (None, "") and incoming.get(field) not in (None, ""):
-                existing[field] = incoming[field]
-        return
-
-    # Neither row is authoritative Epic data: use non-destructive metadata fill.
+    # Lower/equal-trust providers can enrich descriptive fields but cannot
+    # overwrite a better price, expiry or claim destination.
     for field in ("description", "image_url", "game_url"):
         if existing.get(field) in (None, "") and incoming.get(field) not in (None, ""):
             existing[field] = incoming[field]
+    existing["platform"] = merged_platform
 
 
 def _same_game_listing(left: dict[str, Any], right: dict[str, Any]) -> bool:
@@ -447,6 +478,31 @@ def _same_game_listing(left: dict[str, Any], right: dict[str, Any]) -> bool:
     left_platform = _platform_family(left.get("platform"))
     right_platform = _platform_family(right.get("platform"))
     return not left_platform or not right_platform or left_platform == right_platform
+
+
+def _same_offer_campaign(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    """Match different provider IDs only when title, store and offer window agree."""
+    if not _same_game_listing(left, right):
+        return False
+
+    left_end = _parse_offer_datetime(
+        left.get("end_date") or left.get("endDate") or left.get("offer_end_date")
+        or left.get("offerEndDate") or left.get("free_until") or left.get("freeUntil"),
+        date_only_end=True,
+    )
+    right_end = _parse_offer_datetime(
+        right.get("end_date") or right.get("endDate") or right.get("offer_end_date")
+        or right.get("offerEndDate") or right.get("free_until") or right.get("freeUntil"),
+        date_only_end=True,
+    )
+    if left_end is not None and right_end is not None:
+        return abs((left_end - right_end).total_seconds()) <= 36 * 60 * 60
+
+    left_start = _parse_offer_datetime(_offer_start_value(left))
+    right_start = _parse_offer_datetime(_offer_start_value(right))
+    if left_start is not None and right_start is not None:
+        return abs((left_start - right_start).total_seconds()) <= 36 * 60 * 60
+    return False
 
 
 
@@ -1499,17 +1555,42 @@ def fetch_epic_mobile_games(session: requests.Session) -> tuple[list[dict[str, A
 
 
 def merge_platform_labels(existing: Any, incoming: Any) -> str:
-    """Combine duplicated mobile platform labels without repeating store names."""
+    """Combine duplicate platform labels without repeating the same storefront."""
     combined = " ".join((str(existing or ""), str(incoming or "")))
     normalized = _normalised_text(combined)
+    tokens = set(normalized.split())
     mobile_platforms = [
         label for label in ("Android", "iOS")
-        if label.casefold() in normalized.split()
+        if label.casefold() in tokens
     ]
     if mobile_platforms:
-        if "epic" in normalized:
+        if "epic" in tokens:
             return f"Epic ({', '.join(mobile_platforms)})"
         return ", ".join(mobile_platforms)
+
+    left_family = _platform_family(existing)
+    right_family = _platform_family(incoming)
+    if left_family and left_family == right_family:
+        canonical = {
+            "epic": "Epic",
+            "steam": "Steam",
+            "gog": "GOG",
+            "stove": "STOVE",
+            "playstation": "PlayStation",
+            "xbox": "Xbox",
+            "switch": "Nintendo Switch",
+            "itch.io": "itch.io",
+            "prime-gaming": "Prime Gaming",
+            "ubisoft": "Ubisoft Connect",
+            "battlenet": "Battle.net",
+            "ea": "EA app",
+            "drm-free": "DRM-Free",
+            "pc": "PC",
+        }.get(left_family)
+        if canonical:
+            if "pc" in tokens and left_family in {"epic", "steam", "gog", "stove"}:
+                return f"{canonical} (PC)"
+            return canonical
 
     values = []
     for value in (str(existing or "").strip(), str(incoming or "").strip()):
@@ -1786,11 +1867,22 @@ def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
         for game in records:
             key = game_key(game)
             existing = seen_global.get(key)
+            matched_key = key
+            if existing is None:
+                # Providers use different IDs and publication timestamps for the
+                # same store campaign. Match by canonical title + store + expiry
+                # as a second line of duplicate protection.
+                for candidate_key, candidate in seen_global.items():
+                    if _same_offer_campaign(candidate, game):
+                        existing = candidate
+                        matched_key = candidate_key
+                        break
             if existing is not None:
+                retained_source = existing.get("source", "unknown")
                 _merge_duplicate_offer(existing, game)
                 log.info(
                     "Collapsed duplicate giveaway source into %s (incoming=%s, retained=%s)",
-                    key, game.get("source", "unknown"), existing.get("source", "unknown"),
+                    matched_key, game.get("source", "unknown"), existing.get("source", retained_source),
                 )
                 continue
             seen_global[key] = game
@@ -1822,6 +1914,17 @@ def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
             epic_pc_games, epic_pc_complete = [], False
         all_complete = all_complete and epic_pc_complete
         merge_records(epic_pc_games, "Epic official PC promotions feed")
+
+        # GamerPower's unfiltered /giveaways?type=game endpoint covers all
+        # documented platforms in one request. It complements store-native
+        # feeds and recovers product-level promotions omitted by Epic's list.
+        try:
+            all_platform_games, all_platform_complete = fetch_gamerpower_all_platform_games(session)
+        except Exception:
+            log.exception("GamerPower all-platform feed failed")
+            all_platform_games, all_platform_complete = [], False
+        all_complete = all_complete and all_platform_complete
+        merge_records(all_platform_games, "GamerPower all-platform full-game feed")
 
         # Epic mobile is a separate API; PC freeGames/promotions does not include
         # all Android/iOS giveaway listings.
@@ -2429,6 +2532,7 @@ def eligibility_rejection_reason(game: dict[str, Any], now=None) -> str:
     platform = _platform_family(game.get("platform"))
     if platform == "epic" and not (
         "epic games store official pc promotions" in source
+        or "gamerpower all platform full game giveaway" in source
     ):
         return "epic_offer_not_verified_by_official_store"
 
