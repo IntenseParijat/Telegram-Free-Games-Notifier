@@ -2507,7 +2507,7 @@ def _rss_original_price(text_value: str) -> float:
 
 
 def _rss_store_urls(text_value: str) -> list[str]:
-    candidates = re.findall(r"https?://[^\s<>\\"']+", text_value, re.I)
+    candidates = re.findall(r"https?://\S+", text_value, re.I)
     store_patterns = (
         r"https?://(?:www\.)?store\.epicgames\.com/(?:[a-z]{2}-[a-z]{2}/)?p/[a-z0-9-]+",
         r"https?://(?:www\.)?store\.onstove\.com/(?:en|ko)/games/\d+",
