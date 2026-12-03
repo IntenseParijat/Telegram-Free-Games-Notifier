@@ -215,6 +215,194 @@ class GamerPowerGogTests(unittest.TestCase):
         self.assertEqual(games, [])
 
 
+class GamerPowerAllPlatformTests(unittest.TestCase):
+    class Response:
+        status_code = 200
+        headers = {}
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.payload
+
+    class Session:
+        def __init__(self, payload):
+            self.payload = payload
+            self.params = None
+
+        def get(self, url, params=None, **kwargs):
+            self.params = params
+            return GamerPowerAllPlatformTests.Response(self.payload)
+
+    def test_mafia_hotel_is_found_when_platform_field_only_says_pc(self):
+        session = self.Session([{
+            "id": 87421,
+            "title": "MAFIA HOTEL (Epic Games) Giveaway",
+            "worth": "$1.99",
+            "description": "Claim MAFIA HOTEL for free via Epic Games Store!",
+            "open_giveaway_url": "https://www.gamerpower.com/open/mafia-hotel-epic-games-giveaway",
+            "gamerpower_url": "https://www.gamerpower.com/mafia-hotel-epic-games-giveaway",
+            "published_date": "2026-12-03 00:00:00",
+            "type": "Game",
+            "platforms": "PC",
+            "end_date": "2026-12-07 06:13:00",
+            "status": "Active",
+        }])
+
+        games, complete = notifier.fetch_gamerpower_all_platform_games(session)
+
+        self.assertTrue(complete)
+        self.assertEqual(session.params, {"type": "game", "sort-by": "date"})
+        self.assertEqual(len(games), 1)
+        game = games[0]
+        self.assertEqual(game["title"], "MAFIA HOTEL (Epic Games) Giveaway")
+        self.assertEqual(game["platform"], "Epic (PC)")
+        self.assertEqual(game["original_price"], 1.99)
+        self.assertEqual(game["final_price"], 0)
+        self.assertTrue(game["game_url"].startswith("https://www.gamerpower.com/open/"))
+        self.assertEqual(
+            notifier.eligibility_rejection_reason(
+                game,
+                now=datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc),
+            ),
+            "eligible",
+        )
+
+    def test_all_platform_feed_excludes_dlc_and_unknown_price(self):
+        session = self.Session([
+            {
+                "id": 1, "title": "Free DLC", "worth": "$2.99",
+                "type": "DLC", "platforms": "PC", "end_date": "2026-12-07",
+                "open_giveaway_url": "https://www.gamerpower.com/open/dlc",
+            },
+            {
+                "id": 2, "title": "Unpriced Game", "worth": "N/A",
+                "type": "Game", "platforms": "PC", "end_date": "2026-12-07",
+                "open_giveaway_url": "https://www.gamerpower.com/open/unpriced",
+            },
+        ])
+        games, complete = notifier.fetch_gamerpower_all_platform_games(session)
+        self.assertTrue(complete)
+        self.assertEqual(games, [])
+
+    def test_store_platform_is_inferred_from_claim_text_when_platform_is_generic(self):
+        label = notifier._gamerpower_platform_label(
+            "PC",
+            {
+                "title": "A Game (Epic Games) Giveaway",
+                "description": "Claim via Epic Games Store",
+                "gamerpower_url": "https://www.gamerpower.com/a-game-epic-giveaway",
+            },
+        )
+        self.assertEqual(label, "Epic (PC)")
+
+    def test_cross_provider_same_store_campaign_is_deduplicated(self):
+        broad = {
+            "title": "MAFIA HOTEL (Epic Games) Giveaway",
+            "platform": "Epic (PC)",
+            "game_id": "87421",
+            "source": "GamerPower all-platform full-game giveaway",
+            "end_date": "2026-12-07T06:13:00Z",
+        }
+        official = {
+            "title": "MAFIA HOTEL",
+            "platform": "Epic",
+            "game_id": "epic-catalog-product-1",
+            "source": "Epic Games Store official PC promotions",
+            "end_date": "2026-12-07T06:13:00Z",
+        }
+        self.assertTrue(notifier._same_offer_campaign(broad, official))
+        notifier._merge_duplicate_offer(broad, official)
+        self.assertEqual(broad["source"], official["source"])
+        self.assertEqual(broad["game_id"], "epic-catalog-product-1")
+
+
+class StoveDiscoveryTests(unittest.TestCase):
+    LISTING_HTML = """
+    <html><body>
+      <div class="game-card">
+        <span>GAME</span>
+        <h3><a href="https://store.onstove.com/en/games/106141">Don't Touch Mine</a></h3>
+        <span>-100% OFF</span><span>₩5,600</span><span>무료</span>
+      </div>
+      <div class="game-card">
+        <span>DEMO</span>
+        <h3><a href="https://store.onstove.com/en/games/106142">Browser Demo</a></h3>
+        <span>무료</span>
+      </div>
+      <div class="game-card">
+        <span>DLC</span>
+        <h3><a href="https://store.onstove.com/en/games/106143">Free Costume DLC</a></h3>
+        <span>무료</span>
+      </div>
+    </body></html>
+    """
+
+    class Response:
+        status_code = 200
+        headers = {}
+
+        def __init__(self, text):
+            self.text = text
+
+        def raise_for_status(self):
+            return None
+
+    class Session:
+        def __init__(self, official_title="Don't Touch Mine Discount | 100% Off | STOVE"):
+            self.official_title = official_title
+            self.calls = []
+
+        def get(self, url, params=None, **kwargs):
+            self.calls.append(url)
+            if "store.onstove.com" in url:
+                body = (
+                    "<html><head><title>" + self.official_title + "</title>"
+                    '<meta property="og:image" content="https://cdn.example.test/stove-cover.jpg">'
+                    "</head><body>Don't Touch Mine</body></html>"
+                )
+                return StoveDiscoveryTests.Response(body)
+            return StoveDiscoveryTests.Response(StoveDiscoveryTests.LISTING_HTML)
+
+    def test_stove_game_card_requires_native_game_and_free_marker(self):
+        candidates = notifier._stove_listing_candidates(self.LISTING_HTML)
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["product_id"], "106141")
+        self.assertEqual(candidates[0]["title"], "Don't Touch Mine")
+        self.assertEqual(candidates[0]["original_price"], 5600)
+
+    def test_stove_offer_is_verified_against_official_store_page(self):
+        session = self.Session()
+        games, complete = notifier.fetch_stove_games(session)
+        self.assertTrue(complete)
+        self.assertEqual(len(games), 1)
+        game = games[0]
+        self.assertEqual(game["title"], "Don't Touch Mine")
+        self.assertEqual(game["platform"], "STOVE (PC)")
+        self.assertEqual(game["game_id"], "106141")
+        self.assertEqual(game["original_price"], 5600)
+        self.assertEqual(game["final_price"], 0)
+        self.assertIsNone(game["end_date"])
+        self.assertEqual(game["source"], "STOVE official product page verified 100% off")
+        self.assertEqual(
+            notifier.eligibility_rejection_reason(
+                game,
+                now=datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc),
+            ),
+            "eligible",
+        )
+        self.assertTrue(any("store.onstove.com/en/games/106141" in call for call in session.calls))
+
+    def test_stove_paid_or_discounted_product_is_rejected(self):
+        session = self.Session(official_title="Don't Touch Mine Discount | 50% Off | STOVE")
+        games, complete = notifier.fetch_stove_games(session)
+        self.assertTrue(complete)
+        self.assertEqual(games, [])
+
 class EpicMobileTests(unittest.TestCase):
     def setUp(self):
         self.now = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
