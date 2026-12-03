@@ -453,6 +453,246 @@ def _same_game_listing(left: dict[str, Any], right: dict[str, Any]) -> bool:
 GAMERPOWER_API_URL = "https://www.gamerpower.com/api/giveaways"
 
 
+def _gamerpower_platform_label(raw_platforms: Any, item: dict[str, Any]) -> str:
+    """Map GamerPower's platform list to a stable, human-readable store label."""
+    raw = str(raw_platforms or "")
+    details = " ".join(
+        str(item.get(field) or "")
+        for field in ("title", "description", "instructions", "open_giveaway_url", "gamerpower_url")
+    )
+    normalized = _normalised_text(raw)
+    detail_text = _normalised_text(details)
+
+    has_pc = bool(re.search(r"\bpc\b|windows", normalized))
+    has_android = "android" in normalized
+    has_ios = bool(re.search(r"\bios\b", normalized))
+    has_mobile = has_android or has_ios
+
+    labels: list[str] = []
+
+    def add(value: str) -> None:
+        if value not in labels:
+            labels.append(value)
+
+    has_epic = "epic games store" in normalized or bool(re.search(r"\bepic\b", normalized))
+    has_stove = "stove" in normalized or "store onstove com" in detail_text or "stove" in detail_text
+    has_steam = "steam" in normalized or "steam" in detail_text
+    has_gog = bool(re.search(r"\bgog\b", normalized))
+    has_ps = "playstation" in normalized or "ps4" in normalized or "ps5" in normalized
+    has_xbox = "xbox" in normalized
+    has_switch = "switch" in normalized or "nintendo" in normalized
+    has_itch = "itch io" in normalized or "itch io" in detail_text
+    has_prime = "prime gaming" in normalized or "prime gaming" in detail_text
+    has_ubisoft = "ubisoft" in normalized or "ubisoft" in detail_text
+    has_battlenet = "battle net" in normalized or "battlenet" in normalized
+    has_ea = "origin" in normalized or "ea app" in normalized
+    has_drm_free = "drm free" in normalized
+
+    mobile_suffix = ", ".join(
+        label for label, present in (("Android", has_android), ("iOS", has_ios)) if present
+    )
+    if has_epic:
+        if has_mobile:
+            suffix = ", ".join(x for x in (("PC" if has_pc else ""), mobile_suffix) if x)
+            add(f"Epic ({suffix})" if suffix else "Epic")
+        else:
+            add("Epic (PC)" if has_pc else "Epic")
+    if has_stove:
+        add("STOVE (PC)" if has_pc else "STOVE")
+    if has_steam:
+        add("Steam (PC)" if has_pc else "Steam")
+    if has_gog:
+        add("GOG (PC)" if has_pc else "GOG")
+    if has_prime:
+        add("Prime Gaming")
+    if has_ubisoft:
+        add("Ubisoft Connect")
+    if has_battlenet:
+        add("Battle.net")
+    if has_ea:
+        add("EA app")
+    if has_ps:
+        add("PlayStation")
+    if has_xbox:
+        add("Xbox")
+    if has_switch:
+        add("Nintendo Switch")
+    if has_itch:
+        add("itch.io")
+    if has_drm_free:
+        add("DRM-Free")
+
+    if not has_epic and has_android:
+        add("Android")
+    if not has_epic and has_ios:
+        add("iOS")
+    if has_pc and not any((
+        has_epic, has_stove, has_steam, has_gog, has_prime, has_ubisoft,
+        has_battlenet, has_ea, has_itch, has_drm_free,
+    )):
+        add("PC")
+
+    if not labels:
+        # Preserve an unfamiliar platform rather than silently dropping a
+        # valid full-game giveaway. Its original label remains visible for audit.
+        for piece in re.split(r"[,;|+]", raw):
+            cleaned = piece.strip()
+            if cleaned:
+                add(cleaned[:1].upper() + cleaned[1:])
+    return ", ".join(labels)
+
+
+def fetch_gamerpower_all_platform_games(
+    session: requests.Session,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Fetch the complete active full-game feed, covering all GamerPower platforms."""
+    params = {"type": "game", "sort-by": "date"}
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "Telegram-Free-Games-Notifier/1.0",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
+    }
+    response = None
+    empty_result = False
+
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            response = session.get(
+                GAMERPOWER_API_URL,
+                params=params,
+                headers=headers,
+                timeout=REQUEST_TIMEOUT,
+            )
+            if response.status_code == 201:
+                empty_result = True
+                response = None
+                break
+            if response.status_code == 429 or response.status_code >= 500:
+                retry_after = response.headers.get("Retry-After", "")
+                try:
+                    wait = min(max(int(retry_after), 1), 60) if retry_after else min(2 ** attempt, 30)
+                except ValueError:
+                    wait = min(2 ** attempt, 30)
+                if attempt == MAX_RETRIES:
+                    response.raise_for_status()
+                log.warning("GamerPower all-platform feed returned HTTP %s; retrying in %ss", response.status_code, wait)
+                time.sleep(wait)
+                continue
+            response.raise_for_status()
+            break
+        except requests.RequestException as exc:
+            if attempt == MAX_RETRIES:
+                log.exception("GamerPower all-platform request failed after %s attempts", MAX_RETRIES)
+                return [], False
+            wait = min(2 ** attempt, 30)
+            log.warning("GamerPower all-platform request failed (%s); retrying in %ss", exc, wait)
+            time.sleep(wait)
+
+    if empty_result:
+        log.info("GamerPower all-platform feed: no active full-game giveaways (HTTP 201)")
+        return [], True
+    if response is None:
+        log.warning("GamerPower all-platform feed unavailable; broad store coverage is partial")
+        return [], False
+
+    try:
+        payload = response.json()
+    except ValueError:
+        log.exception("GamerPower all-platform feed returned invalid JSON")
+        return [], False
+    if not isinstance(payload, list):
+        log.error("GamerPower all-platform feed returned unexpected payload type %s", type(payload).__name__)
+        return [], False
+
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    discovered: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    rejection_counts: dict[str, int] = {}
+
+    for item in payload:
+        if not isinstance(item, dict):
+            rejection_counts["malformed_record"] = rejection_counts.get("malformed_record", 0) + 1
+            continue
+        if _normalised_text(item.get("type")) != "game":
+            rejection_counts["not_full_game"] = rejection_counts.get("not_full_game", 0) + 1
+            continue
+
+        title = str(item.get("title") or "").strip()
+        if not title:
+            rejection_counts["missing_title"] = rejection_counts.get("missing_title", 0) + 1
+            continue
+
+        platform = _gamerpower_platform_label(item.get("platforms"), item)
+        if not platform:
+            rejection_counts["missing_platform"] = rejection_counts.get("missing_platform", 0) + 1
+            continue
+
+        end_value = item.get("end_date")
+        end_at = _parse_offer_datetime(end_value, date_only_end=True)
+        if end_at is None or end_at <= now:
+            rejection_counts["missing_or_expired_end_date"] = rejection_counts.get("missing_or_expired_end_date", 0) + 1
+            continue
+
+        original_price = _parse_price_display(item.get("worth"))
+        if original_price <= 0:
+            rejection_counts["missing_positive_worth"] = rejection_counts.get("missing_positive_worth", 0) + 1
+            continue
+
+        claim_url = valid_http_url(
+            item.get("open_giveaway_url")
+            or item.get("open_giveaway")
+            or item.get("gamerpower_url")
+        )
+        if not claim_url:
+            rejection_counts["missing_claim_url"] = rejection_counts.get("missing_claim_url", 0) + 1
+            continue
+
+        giveaway_id = str(item.get("id") or _normalised_text(title))
+        published = str(item.get("published_date") or "").strip()
+        stable_time = published or end_at.isoformat()
+        stable_key = (giveaway_id, stable_time)
+        if stable_key in seen:
+            continue
+        seen.add(stable_key)
+
+        discovered.append({
+            "title": title,
+            "description": str(item.get("description") or ""),
+            "platform": platform,
+            "game_id": giveaway_id,
+            "id": giveaway_id,
+            "is_free": True,
+            "original_price": original_price,
+            "worth": original_price,
+            "final_price": 0,
+            "discount_price": 0,
+            "discount_percent": 100,
+            "start_date": published or None,
+            "end_date": end_value,
+            # GamerPower asks API users to retain an active attribution link.
+            # Its open redirect also keeps the claim route current.
+            "game_url": claim_url,
+            "image_url": valid_http_url(item.get("image") or item.get("thumbnail")),
+            "type": "BASE_GAME",
+            "offer_type": "BASE_GAME",
+            "source": "GamerPower all-platform full-game giveaway",
+            "source_url": valid_http_url(item.get("gamerpower_url")) or "https://www.gamerpower.com/",
+        })
+        log.info(
+            "GamerPower qualified %s: platform=%s, worth=%s, ends=%s",
+            title, platform, original_price, end_value,
+        )
+
+    log.info(
+        "GamerPower all-platform feed: HTTP %s, %s records received, %s active full games qualified; exclusions=%s",
+        response.status_code, len(payload), len(discovered), json.dumps(rejection_counts, sort_keys=True),
+    )
+    return discovered, True
+
+
 def fetch_gamerpower_gog_games(
     session: requests.Session,
 ) -> tuple[list[dict[str, Any]], bool]:
