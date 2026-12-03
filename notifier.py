@@ -28,6 +28,10 @@ PAGE_SIZE = 100
 MAX_PHOTO_CAPTION = 1_000
 MAX_TEXT_MESSAGE = 4_096
 REQUEST_TIMEOUT = (15, 45)
+STORE_PAGE_TIMEOUT = (8, 18)
+RSS_REQUEST_TIMEOUT = (8, 15)
+MAX_STOVE_CANDIDATE_CHECKS = 24
+MAX_RSS_ITEMS_PER_FEED = 40
 MAX_RETRIES = 5
 MAX_PAGES = 10_000
 MAX_STATE_KEYS = 100_000
@@ -1120,18 +1124,14 @@ def _stove_page_title_and_metadata(page_html: str) -> tuple[str, str | None, str
 def fetch_stove_games(session: requests.Session) -> tuple[list[dict[str, Any]], bool]:
     """Discover current STOVE freebies from its price monitor, verify on the official store."""
     discovery_urls = (
-        # Recent releases, the low-price list and price-change pages overlap
-        # imperfectly, so scan a bounded selection of pages from each index.
+        # Bounded recent/low-price/price-change indexes; direct watches are
+        # checked separately and are not dependent on these candidate lists.
         "https://stove.weava.kr/index.php?release_range=today_yesterday&sort=new",
         "https://stove.weava.kr/index.php?filter_applied=1&sort=new",
         "https://stove.weava.kr/index.php?sort=price_asc&page=1",
         "https://stove.weava.kr/index.php?sort=price_asc&page=2",
-        "https://stove.weava.kr/index.php?sort=price_asc&page=3",
-        "https://stove.weava.kr/index.php?sort=new&page=2",
-        "https://stove.weava.kr/index.php?sort=new&page=3",
         "https://stove.weava.kr/price_changes.php?kind=down&range=30&view=board",
         "https://stove.weava.kr/price_changes.php?kind=new&range=30&view=board&page=1",
-        "https://stove.weava.kr/price_changes.php?kind=new&range=30&view=board&page=2",
         "https://stove.weava.kr/price_changes.php?kind=base&range=30&sort=gap&type=game",
     )
     headers = {
@@ -1144,7 +1144,7 @@ def fetch_stove_games(session: requests.Session) -> tuple[list[dict[str, Any]], 
 
     for source_url in discovery_urls:
         try:
-            response = session.get(source_url, headers=headers, timeout=REQUEST_TIMEOUT)
+            response = session.get(source_url, headers=headers, timeout=STORE_PAGE_TIMEOUT)
             response.raise_for_status()
             page_candidates = _stove_listing_candidates(response.text)
             for candidate in page_candidates:
@@ -1159,12 +1159,20 @@ def fetch_stove_games(session: requests.Session) -> tuple[list[dict[str, Any]], 
 
     from datetime import datetime, timezone
 
+    all_candidate_count = len(candidates)
+    if all_candidate_count > MAX_STOVE_CANDIDATE_CHECKS:
+        all_complete = False
+        log.warning(
+            "STOVE candidate verification capped at %s of %s discovered products; remaining products will be rechecked on later scans",
+            MAX_STOVE_CANDIDATE_CHECKS, all_candidate_count,
+        )
+    candidate_batch = list(candidates.values())[:MAX_STOVE_CANDIDATE_CHECKS]
     verified: list[dict[str, Any]] = []
-    for candidate in candidates.values():
+    for candidate in candidate_batch:
         product_id = candidate["product_id"]
         store_url = f"https://store.onstove.com/en/games/{product_id}"
         try:
-            response = session.get(store_url, headers=headers, timeout=REQUEST_TIMEOUT)
+            response = session.get(store_url, headers=headers, timeout=STORE_PAGE_TIMEOUT)
             response.raise_for_status()
         except requests.RequestException as exc:
             all_complete = False
@@ -2267,7 +2275,7 @@ def _verify_epic_product_page(
         "Cache-Control": "no-cache",
         "Pragma": "no-cache",
     }
-    response = session.get(product_url, headers=headers, timeout=REQUEST_TIMEOUT)
+    response = session.get(product_url, headers=headers, timeout=STORE_PAGE_TIMEOUT)
     response.raise_for_status()
     page_text, page_title, image_url = _page_text_and_meta(response.text)
     title = re.sub(r"\s*\|\s*Epic Games Store\s*$", "", page_title, flags=re.I).strip()
@@ -2549,7 +2557,7 @@ def fetch_free_game_rss_feeds(session: requests.Session) -> tuple[list[dict[str,
             continue
 
         try:
-            response = session.get(feed_url, headers=headers, timeout=REQUEST_TIMEOUT)
+            response = session.get(feed_url, headers=headers, timeout=RSS_REQUEST_TIMEOUT)
             response.raise_for_status()
             root = ET.fromstring(response.content or response.text)
         except (requests.RequestException, ET.ParseError, ValueError) as exc:
@@ -2562,7 +2570,13 @@ def fetch_free_game_rss_feeds(session: requests.Session) -> tuple[list[dict[str,
             if element.tag.rsplit("}", 1)[-1].casefold() in {"item", "entry"}
         ]
         qualified = 0
-        for item in items:
+        if len(items) > MAX_RSS_ITEMS_PER_FEED:
+            complete = False
+            log.warning(
+                "%s RSS feed has %s entries; checking newest %s this run",
+                feed_name, len(items), MAX_RSS_ITEMS_PER_FEED,
+            )
+        for item in items[:MAX_RSS_ITEMS_PER_FEED]:
             fields = _rss_item_fields(item)
             title = str(fields.get("title") or "").strip()
             description = " ".join(
@@ -2574,9 +2588,17 @@ def fetch_free_game_rss_feeds(session: requests.Session) -> tuple[list[dict[str,
                 continue
 
             classification = _normalised_text(combined)
+            explicit_free_markers = (
+                "free game", "free-to-keep", "free to keep", "100% off",
+                "100 percent off", "giveaway", "claim free", "free until",
+                "free on",
+            )
+            if not any(marker in classification for marker in explicit_free_markers):
+                continue
             excluded_markers = (
                 " dlc", "demo", "playtest", "beta", "loot", "in game item",
-                "free weekend", "subscription", "game pass", "points shop",
+                "free weekend", "free to play", "free-to-play", "free to start",
+            "free-to-start", "subscription", "game pass", "points shop",
             )
             if any(marker in f" {classification}" for marker in excluded_markers):
                 continue
