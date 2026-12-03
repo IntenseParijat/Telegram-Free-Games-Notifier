@@ -1,6 +1,16 @@
 """FreeGameRadar Telegram notifier."""
 
-from __future__ import annotations
+from _        # Direct product monitors run first so known store exceptions are
+        # checked before any broad/slow discovery source.
+        try:
+            watched_games, watched_complete = fetch_store_product_watchlist(session)
+        except Exception:
+            log.exception("Direct store product watchlist failed")
+            watched_games, watched_complete = [], False
+        all_complete = all_complete and watched_complete
+        merge_records(watched_games, "Direct official store product watchlist")
+
+_future__ import annotations
 
 import asyncio
 import html
@@ -28,9 +38,9 @@ PAGE_SIZE = 100
 MAX_PHOTO_CAPTION = 1_000
 MAX_TEXT_MESSAGE = 4_096
 REQUEST_TIMEOUT = (15, 45)
-STORE_PAGE_TIMEOUT = (8, 18)
+STORE_PAGE_TIMEOUT = (5, 12)
 RSS_REQUEST_TIMEOUT = (8, 15)
-MAX_STOVE_CANDIDATE_CHECKS = 24
+MAX_STOVE_CANDIDATE_CHECKS = 12
 MAX_RSS_ITEMS_PER_FEED = 40
 MAX_RETRIES = 5
 MAX_PAGES = 10_000
@@ -2775,16 +2785,6 @@ def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
             stove_games, stove_complete = [], False
         all_complete = all_complete and stove_complete
         merge_records(stove_games, "STOVE official-page-verified free games")
-
-        # Direct product monitors cover store promotions that are not exposed
-        # through the weekly giveaway feed or broad third-party indexes.
-        try:
-            watched_games, watched_complete = fetch_store_product_watchlist(session)
-        except Exception:
-            log.exception("Direct store product watchlist failed")
-            watched_games, watched_complete = [], False
-        all_complete = all_complete and watched_complete
-        merge_records(watched_games, "Direct official store product watchlist")
 
         # Independent RSS sources broaden discovery across platforms/devices.
         # Epic and STOVE RSS candidates still require official product-page checks.
