@@ -138,6 +138,26 @@ STOVE does not expose a documented public giveaway feed comparable to Epic's pro
 
 The price-monitor site is an unofficial discovery aid and can lag or misstate prices; the official STOVE product page is the final eligibility check. A discovery or official-page request failure is logged and marks STOVE coverage as partial so a later run can retry.
 
+## Multi-store and device coverage
+
+The notifier uses a layered discovery model rather than assuming one aggregator contains every active giveaway:
+
+- **Store-native checks:** Epic's official PC promotions feed, Epic's Android/iOS Claim feed, and official product-page verification for configured Epic/STOVE product URLs.
+- **Broad giveaway indexes:** GamerPower's all-platform full-game feed, its GOG and Android/iOS filters, plus FreeGameRadar's Steam/PlayStation/Xbox listings.
+- **Independent discovery:** RSS/Atom feeds configured in `config.py`. RSS titles, prices and expiry dates are discovery metadata; Epic and STOVE candidates are rechecked against their official product pages before they can be posted.
+- **Store-specific discovery:** STOVE price-monitor listings are scanned across recent-release, low-price and price-change pages, then each candidate is checked against its official STOVE product page.
+
+### Adding or monitoring a store
+
+Edit `config.py`:
+
+- Add a direct product to `STORE_PRODUCT_WATCHLIST` when a store has no dependable public feed. The notifier rechecks its current price, product type and expiry every run; the URL alone never causes a notification.
+- Add an RSS/Atom feed to `FREE_GAME_RSS_FEEDS` when a reputable tracker publishes full-game giveaways for another store or device. The feed must expose an explicit normal price and a future claim expiry. For Epic/STOVE URLs, the official store page must also verify the live 100%-off deal.
+
+There is no universal API that lists every promotion across PC, console, Android and iOS. Coverage is therefore built from multiple independent sources and store-specific adapters. A source outage is logged and marked partial; it does not erase existing duplicate history or stop the other sources from being checked. The next scheduled scan retries incomplete sources.
+
+The notifier intentionally rejects free weekends, demos, DLC/loot, subscription-only access, permanent free-to-play titles, browser-only itch.io games, paid discounts and offers with no verifiable active window. A full game must be free to claim/keep, not simply playable at no cost.
+
 ## GOG giveaways
 
 The GOG feed is queried on every scheduled scan and is independent of the Epic PC and mobile promotions endpoints. 
