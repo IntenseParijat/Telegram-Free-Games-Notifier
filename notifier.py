@@ -2047,8 +2047,12 @@ def _fetch_itch_sale_page(session: requests.Session, page: int) -> tuple[list[di
     return candidates, total_items > 0
 
 
-def fetch_itchio_games(session: requests.Session) -> tuple[list[dict[str, Any]], bool]:
-    """Discover free-to-keep itch.io offers, rejecting browser-only and paid sales."""
+def fetch_itchio_games(
+    session: requests.Session,
+    priority_titles: list[str] | tuple[str, ...] = (),
+) -> tuple[list[dict[str, Any]], bool]:
+    """Discover itch.io freebies, prioritizing titles surfaced by the broad giveaway feed."""
+
     from datetime import datetime, timezone
 
     now = datetime.now(timezone.utc)
@@ -2086,13 +2090,20 @@ def fetch_itchio_games(session: requests.Session) -> tuple[list[dict[str, Any]],
             break
 
     requested_titles = ("night maniac 3", "the origin of steven", "night maniac")
+    priority_title_order = {
+        _normalised_text(_canonical_game_title(title)): index
+        for index, title in enumerate(priority_titles)
+        if _normalised_text(_canonical_game_title(title))
+    }
     candidate_list = list(candidates_by_url.values())
 
-    def candidate_priority(candidate: dict[str, Any]) -> tuple[int, str]:
-        title = _normalised_text(candidate.get("title_hint"))
+    def candidate_priority(candidate: dict[str, Any]) -> tuple[int, int, str]:
+        title = _normalised_text(_canonical_game_title(candidate.get("title_hint")))
+        if title in priority_title_order:
+            return (0, priority_title_order[title], title)
         if any(token in title for token in requested_titles):
-            return (0, title)
-        return (1, title)
+            return (1, 0, title)
+        return (2, 0, title)
 
     candidate_list.sort(key=candidate_priority)
     verified = 0
