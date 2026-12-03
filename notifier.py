@@ -3067,6 +3067,40 @@ def fetch_free_game_rss_feeds(session: requests.Session) -> tuple[list[dict[str,
     return discovered, complete
 
 
+def _filter_gamerpower_itchio_records(
+    aggregator_games: list[dict[str, Any]],
+    verified_itch_games: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], int]:
+    """Keep GamerPower itch.io rows only when the current official product sale verifies."""
+    kept: list[dict[str, Any]] = []
+    rejected = 0
+    for game in aggregator_games:
+        if _platform_family(game.get("platform")) != "itch.io":
+            kept.append(game)
+            continue
+        match = next(
+            (
+                official for official in verified_itch_games
+                if _same_offer_campaign(game, official)
+            ),
+            None,
+        )
+        if match is None:
+            rejected += 1
+            log.warning(
+                "GamerPower itch.io row rejected because no matching active 100%%-off downloadable game was verified on itch.io: %s (ends=%s)",
+                game.get("title"), game.get("end_date"),
+            )
+            continue
+        kept.append(game)
+    log.info(
+        "GamerPower itch.io verification: %s retained, %s rejected against the official live store",
+        sum(1 for game in kept if _platform_family(game.get("platform")) == "itch.io"),
+        rejected,
+    )
+    return kept, rejected
+
+
 def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
     """Fetch every store independently, then mobile sources, preserving partial results."""
     # Epic PC is read from Epic's official active-promotions feed below.
@@ -3147,7 +3181,30 @@ def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
             log.exception("GamerPower all-platform feed failed")
             all_platform_games, all_platform_complete = [], False
         all_complete = all_complete and all_platform_complete
-        merge_records(all_platform_games, "GamerPower all-platform full-game feed")
+
+        # itch.io entries from GamerPower are discovery candidates only. Verify
+        # every such title against live itch.io data.json before allowing the
+        # aggregator row into the combined catalogue.
+        itch_priority_titles = [
+            game.get("title", "")
+            for game in all_platform_games
+            if _platform_family(game.get("platform")) == "itch.io"
+        ]
+        try:
+            itch_games, itch_complete = fetch_itchio_games(session, priority_titles=itch_priority_titles)
+        except Exception:
+            log.exception("itch.io active-sales feed failed")
+            itch_games, itch_complete = [], False
+        all_complete = all_complete and itch_complete
+        verified_itch_games = [
+            game for game in watched_games
+            if _platform_family(game.get("platform")) == "itch.io"
+        ] + itch_games
+        verified_all_platform_games, rejected_itch_count = _filter_gamerpower_itchio_records(
+            all_platform_games, verified_itch_games
+        )
+        merge_records(itch_games, "itch.io official active 100%-off sales")
+        merge_records(verified_all_platform_games, "GamerPower all-platform feed (itch.io rows store-verified)")
 
         # STOVE's public product catalogue does not expose a documented giveaway
         # API. Discover candidate free GAME cards from its price monitor, then
@@ -3200,13 +3257,6 @@ def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
         all_complete = all_complete and gog_complete
         merge_records(gog_games, "GamerPower GOG feed")
 
-        try:
-            itch_games, itch_complete = fetch_itchio_games(session)
-        except Exception:
-            log.exception("itch.io active-sales feed failed")
-            itch_games, itch_complete = [], False
-        all_complete = all_complete and itch_complete
-        merge_records(itch_games, "itch.io active-sales feed")
 
     log.info(
         "Combined catalogue: %s unique records; all queried sources complete=%s",
