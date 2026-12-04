@@ -423,6 +423,7 @@ def _source_priority(game: dict[str, Any]) -> int:
         or "epic mobile storefront" in source
         or "itch io active 100 downloadable sale" in source
         or "stove official product page verified 100 off" in source
+        or "steam official product page verified 100 off free to keep" in source
     ):
         return 100
     if "gamerpower" in source:
@@ -1527,13 +1528,20 @@ def _itch_has_downloadable_build(data: dict[str, Any]) -> bool:
         if flag not in (False, None, 0, "", "no"):
             reported_platforms.add(key)
 
-    if reported_platforms and not any(
-        platform in native_platforms for platform in reported_platforms
-    ):
+    native_reported = any(
+        platform in native_platforms
+        or any(platform.startswith(native + " ") for native in native_platforms)
+        for platform in reported_platforms
+    )
+    if reported_platforms and not native_reported:
         if reported_platforms.intersection(browser_platforms):
             return False
         # A known but unsupported platform is not proof of a downloadable PC/mobile build.
         return False
+    if native_reported:
+        # itch.io's native platform flags (Windows/Linux/macOS/Android) are
+        # authoritative even when data.json omits a separate downloads array.
+        return True
 
     builds = _itch_downloadable_builds(data)
     if builds:
@@ -2797,6 +2805,139 @@ def _verify_itch_product_page(
     }
 
 
+def _verify_steam_product_page(
+    session: requests.Session,
+    product_url: str,
+    platform: str = "Steam (PC)",
+    package_id: Any = None,
+    expected_title: str | None = None,
+    start_date: Any = None,
+    end_date: Any = None,
+    allow_free_to_keep_dlc: bool = False,
+    now=None,
+) -> dict[str, Any] | None:
+    """Verify a temporary Steam free-to-keep offer against the official store page."""
+    from datetime import datetime, timezone
+
+    parsed_url = urlparse(product_url)
+    if parsed_url.scheme != "https" or parsed_url.hostname not in {"store.steampowered.com", "www.steampowered.com"}:
+        log.warning("Skipping invalid Steam product URL: %s", product_url)
+        return None
+    app_match = re.search(r"/app/(\d+)(?:/|$)", parsed_url.path)
+    if not app_match:
+        log.warning("Skipping Steam URL without an app ID: %s", product_url)
+        return None
+
+    now_at = now or datetime.now(timezone.utc)
+    if now_at.tzinfo is None:
+        now_at = now_at.replace(tzinfo=timezone.utc)
+    now_utc = now_at.astimezone(timezone.utc)
+
+    # Require a specific known campaign end for this product. A missing end
+    # date must never turn an ordinary zero-price item into a temporary giveaway.
+    end_at = _parse_offer_datetime(end_date, date_only_end=True)
+    if end_at is None or end_at <= now_utc:
+        log.info("Steam skipped %s: configured campaign expiry is missing or expired (%r)", product_url, end_date)
+        return None
+    start_at = _parse_offer_datetime(start_date) if start_date else None
+    if start_at is not None and start_at > now_utc:
+        log.info("Steam skipped %s: campaign has not started (%r)", product_url, start_date)
+        return None
+
+    headers = {
+        "Accept": "text/html,application/xhtml+xml",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+    }
+    response = session.get(product_url, headers=headers, timeout=STORE_PAGE_TIMEOUT)
+    response.raise_for_status()
+    page_text, page_title, image_url = _page_text_and_meta(response.text)
+
+    title = re.sub(r"\s+on Steam\s*$", "", page_title, flags=re.I).strip()
+    if not title:
+        log.info("Steam skipped %s: official page has no product title", product_url)
+        return None
+    if expected_title and _normalised_text(expected_title) not in _normalised_text(title):
+        log.info("Steam skipped %s: official title %r does not match expected %r", product_url, title, expected_title)
+        return None
+
+    if not re.search(r"\bfree\s+to\s+keep\b", page_text, re.I):
+        log.info("Steam skipped %s: official page does not say Free to keep", title)
+        return None
+    discount_match = re.search(r"(?:-\s*100\s*%|100\s*%\s*off)(.{0,240})", page_text, re.I)
+    if not discount_match:
+        log.info("Steam skipped %s: official page does not confirm a 100%% discount", title)
+        return None
+
+    # Read both old and current prices from the short official sale-price section.
+    sale_text = discount_match.group(1)
+    raw_prices = re.findall(r"(?:[$€£₹₩])\s*\d[\d,]*(?:\.\d{1,2})?", sale_text)
+    prices = [_parse_price_display(value) for value in raw_prices]
+    if not any(value == 0 for value in prices):
+        log.info("Steam skipped %s: official sale section does not show an explicit zero price (%r)", title, raw_prices)
+        return None
+    original_price = next((value for value in prices if value > 0), None)
+    if original_price is None:
+        log.info("Steam skipped %s: no positive original price in the official sale section (%r)", title, raw_prices)
+        return None
+
+    is_dlc = bool(re.search(r"\bdownloadable\s+content\b", page_text, re.I))
+    if is_dlc and not allow_free_to_keep_dlc:
+        log.info("Steam skipped %s: DLC is not enabled for this watchlist entry", title)
+        return None
+    if is_dlc and not re.search(r"requires the base game", page_text, re.I):
+        log.info("Steam skipped %s: DLC page does not identify its required base game", title)
+        return None
+
+    offer_type = "DLC" if is_dlc else "BASE_GAME"
+    source = (
+        "Steam official product page verified 100% off free-to-keep DLC"
+        if is_dlc else
+        "Steam official product page verified 100% off free-to-keep game"
+    )
+    description = (
+        "Limited-time free-to-keep Steam DLC starter pack. Requires the World of Warships base game."
+        if is_dlc else
+        "Limited-time free-to-keep game on Steam."
+    )
+    identifier = str(package_id or app_match.group(1))
+    end_value = end_at.isoformat().replace("+00:00", "Z")
+    start_value = start_at.isoformat().replace("+00:00", "Z") if start_at else None
+    currency = "USD" if "$" in sale_text else (
+        "EUR" if "€" in sale_text else "GBP" if "£" in sale_text else
+        "INR" if "₹" in sale_text else "KRW" if "₩" in sale_text else None
+    )
+
+    log.info(
+        "Steam official product verified %s: original=%s, final=0, starts=%s, ends=%s, type=%s",
+        title, original_price, start_value or "not published", end_value, offer_type,
+    )
+    return {
+        "title": title,
+        "description": description,
+        "platform": platform,
+        "game_id": identifier,
+        "id": identifier,
+        "is_free": True,
+        "original_price": original_price,
+        "final_price": 0,
+        "discount_price": 0,
+        "discount_percent": 100,
+        "currency": currency,
+        "start_date": start_value,
+        "end_date": end_value,
+        "game_url": product_url,
+        "image_url": image_url,
+        "type": offer_type,
+        "offer_type": offer_type,
+        "allow_free_to_keep_dlc": bool(is_dlc and allow_free_to_keep_dlc),
+        "source": source,
+        "source_url": product_url,
+    }
+
+
 def fetch_store_product_watchlist(session: requests.Session, now=None) -> tuple[list[dict[str, Any]], bool]:
     """Recheck user-configured product URLs against live store pages every run."""
     discovered: list[dict[str, Any]] = []
@@ -2826,6 +2967,18 @@ def fetch_store_product_watchlist(session: requests.Session, now=None) -> tuple[
                 )
             elif store == "itch":
                 record = _verify_itch_product_page(session, url, now=now)
+            elif store == "steam":
+                record = _verify_steam_product_page(
+                    session,
+                    url,
+                    str(entry.get("platform") or "Steam (PC)"),
+                    package_id=entry.get("package_id"),
+                    expected_title=entry.get("expected_title"),
+                    start_date=entry.get("start_date"),
+                    end_date=entry.get("end_date"),
+                    allow_free_to_keep_dlc=entry.get("allow_free_to_keep_dlc") is True,
+                    now=now,
+                )
             else:
                 log.warning("Unsupported direct watchlist store %r for %s", store, url)
                 complete = False
@@ -3968,7 +4121,15 @@ def eligibility_rejection_reason(game: dict[str, Any], now=None) -> str:
         flatten(game.get(field))
         for field in ("category", "type", "offer_type", "offerType", "pricing_type", "availability_type")
     )
-    if any(term in offer_classification for term in ("dlc", "loot", "beta", "in game")):
+    verified_steam_free_to_keep_dlc = (
+        platform == "steam"
+        and game.get("allow_free_to_keep_dlc") is True
+        and "steam official product page verified 100 off free to keep dlc" in source
+        and "dlc" in offer_classification
+    )
+    if "dlc" in offer_classification and not verified_steam_free_to_keep_dlc:
+        return "non_standalone_game_offer"
+    if any(term in offer_classification for term in ("loot", "beta", "in game")):
         return "non_standalone_game_offer"
     return "eligible"
 

@@ -30,6 +30,15 @@ class ItchEligibilityTests(unittest.TestCase):
             "downloads": [{"type": "default", "filename": "game-windows.zip"}],
         }))
 
+    def test_native_platform_flags_are_sufficient_when_downloads_array_is_omitted(self):
+        self.assertTrue(notifier._itch_has_downloadable_build({
+            "platforms": ["Windows", "Linux"],
+        }))
+        self.assertTrue(notifier._itch_has_downloadable_build({
+            "p_windows": True,
+            "p_linux": True,
+        }))
+
     def test_package_files_are_supported(self):
         self.assertTrue(notifier._itch_has_downloadable_build({
             "packages": [{"files": [{"filename": "game-linux.tar.gz", "size": 1234}]}],
@@ -626,6 +635,114 @@ class StoreProductWatchlistTests(unittest.TestCase):
             )
         self.assertTrue(complete)
         self.assertEqual({game["title"] for game in games}, {"MAFIA HOTEL", "Don't Touch Mine"})
+
+
+class SteamProductWatchlistTests(unittest.TestCase):
+    STEAM_URL = "https://store.steampowered.com/app/844890/World_of_Warships_Starter_Pack_Ishizuchi/?cc=us&l=english"
+    STEAM_PAGE = """<html><head>
+      <title>World of Warships — Starter Pack: Ishizuchi on Steam</title>
+      <meta property="og:image" content="https://cdn.example.test/ishizuchi.jpg">
+      </head><body>
+      <h1>World of Warships — Starter Pack: Ishizuchi</h1>
+      <div>Free to keep when you get it before Dec 25 @ 10:00am. Some limitations apply.</div>
+      <div>-100% $24.20 $0.00 Add to Account</div>
+      <div>Downloadable Content</div>
+      <div>This content requires the base game World of Warships on Steam in order to play.</div>
+      </body></html>"""
+
+    class Response:
+        status_code = 200
+        headers = {}
+        def __init__(self, text):
+            self.text = text
+        def raise_for_status(self):
+            return None
+
+    class Session:
+        def __init__(self, text=None):
+            self.text = text if text is not None else SteamProductWatchlistTests.STEAM_PAGE
+            self.calls = []
+        def get(self, url, **kwargs):
+            self.calls.append((url, kwargs))
+            return SteamProductWatchlistTests.Response(self.text)
+
+    def _entry(self):
+        return {
+            "store": "steam",
+            "url": self.STEAM_URL,
+            "platform": "Steam (PC)",
+            "package_id": 1919031,
+            "expected_title": "World of Warships Starter Pack Ishizuchi",
+            "start_date": "2026-12-03T18:00:00Z",
+            "end_date": "2026-12-25T18:00:00Z",
+            "allow_free_to_keep_dlc": True,
+        }
+
+    def test_official_free_to_keep_steam_dlc_is_verified_and_eligible(self):
+        fixed_now = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+        with patch.object(notifier.config, "STORE_PRODUCT_WATCHLIST", [self._entry()], create=True):
+            games, complete = notifier.fetch_store_product_watchlist(self.Session(), now=fixed_now)
+        self.assertTrue(complete)
+        self.assertEqual(len(games), 1)
+        game = games[0]
+        self.assertEqual(game["title"], "World of Warships — Starter Pack: Ishizuchi")
+        self.assertEqual(game["game_id"], "1919031")
+        self.assertEqual(game["type"], "DLC")
+        self.assertEqual(game["original_price"], 24.20)
+        self.assertEqual(game["final_price"], 0)
+        self.assertEqual(game["end_date"], "2026-12-25T18:00:00Z")
+        self.assertTrue(game["allow_free_to_keep_dlc"])
+        self.assertEqual(
+            notifier.eligibility_rejection_reason(game, now=fixed_now),
+            "eligible",
+        )
+
+    def test_steam_paid_or_nonzero_price_offer_is_rejected(self):
+        paid_page = self.STEAM_PAGE.replace("-100% $24.20 $0.00", "-50% $24.20 $12.10")
+        game = notifier._verify_steam_product_page(
+            self.Session(paid_page),
+            self.STEAM_URL,
+            package_id=1919031,
+            expected_title="World of Warships Starter Pack Ishizuchi",
+            start_date="2026-12-03T18:00:00Z",
+            end_date="2026-12-25T18:00:00Z",
+            allow_free_to_keep_dlc=True,
+            now=datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc),
+        )
+        self.assertIsNone(game)
+
+    def test_steam_promotion_is_rejected_after_configured_expiry(self):
+        game = notifier._verify_steam_product_page(
+            self.Session(),
+            self.STEAM_URL,
+            package_id=1919031,
+            expected_title="World of Warships Starter Pack Ishizuchi",
+            start_date="2026-12-03T18:00:00Z",
+            end_date="2026-12-25T18:00:00Z",
+            allow_free_to_keep_dlc=True,
+            now=datetime(2026, 12, 26, 0, 0, tzinfo=timezone.utc),
+        )
+        self.assertIsNone(game)
+
+    def test_unverified_steam_dlc_still_fails_standalone_offer_filter(self):
+        game = {
+            "title": "Other Free DLC",
+            "platform": "Steam (PC)",
+            "source": "GamerPower all-platform full-game giveaway",
+            "is_free": True,
+            "original_price": 9.99,
+            "final_price": 0,
+            "start_date": "2026-12-03T18:00:00Z",
+            "end_date": "2026-12-25T18:00:00Z",
+            "type": "DLC",
+            "offer_type": "DLC",
+        }
+        self.assertEqual(
+            notifier.eligibility_rejection_reason(
+                game, now=datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+            ),
+            "non_standalone_game_offer",
+        )
 
 
 class ExternalRssDiscoveryTests(unittest.TestCase):

@@ -47,6 +47,20 @@ STORE_PRODUCT_WATCHLIST = [
         "store": "itch",
         "url": "https://soyer.itch.io/lonely-in-the-winter",
     },
+    {
+        "store": "itch",
+        "url": "https://keyrif.itch.io/blankrelish2",
+    },
+    {
+        "store": "steam",
+        "url": "https://store.steampowered.com/app/844890/World_of_Warships_Starter_Pack_Ishizuchi/?cc=us&l=english",
+        "platform": "Steam (PC)",
+        "package_id": 1919031,
+        "expected_title": "World of Warships Starter Pack Ishizuchi",
+        "start_date": "2026-12-03T18:00:00Z",
+        "end_date": "2026-12-25T18:00:00Z",
+        "allow_free_to_keep_dlc": True,
+    },
 ]
 
 # Independent RSS discovery feeds. Every entry still passes full-game,
