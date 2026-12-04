@@ -50,6 +50,9 @@ STORE_PRODUCT_WATCHLIST = [
     {
         "store": "itch",
         "url": "https://keyrif.itch.io/blankrelish2",
+        # The official itch.io downloadable-Windows index lists this product,
+        # but its data.json endpoint omits native build metadata.
+        "native_platforms": ["Windows"],
     },
     {
         "store": "steam",

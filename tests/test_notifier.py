@@ -637,10 +637,65 @@ class StoreProductWatchlistTests(unittest.TestCase):
         self.assertEqual({game["title"] for game in games}, {"MAFIA HOTEL", "Don't Touch Mine"})
 
 
+class ItchNativePlatformOverrideTests(unittest.TestCase):
+    class Response:
+        status_code = 200
+        headers = {}
+        def json(self):
+            return {
+                "id": 123456,
+                "title": "Blank Relish 2",
+                "price": "$0.00",
+                "original_price": "$2.00",
+                "sale": {
+                    "rate": 100,
+                    "start_date": "2026-12-03T00:00:00Z",
+                    "end_date": "2026-12-25T23:59:59Z",
+                },
+                # data.json omits native platform/download metadata on this page.
+                "platforms": [],
+                "downloads": [],
+            }
+        def raise_for_status(self):
+            return None
+
+    class Session:
+        def get(self, url, **kwargs):
+            self.url = url
+            return ItchNativePlatformOverrideTests.Response()
+
+    def test_direct_watch_can_use_verified_native_platform_override(self):
+        game = notifier._verify_itch_product_page(
+            self.Session(),
+            "https://keyrif.itch.io/blankrelish2",
+            now=datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc),
+            native_platforms_override=["Windows"],
+        )
+        self.assertIsNotNone(game)
+        self.assertEqual(game["title"], "Blank Relish 2")
+        self.assertEqual(game["platform"], "itch.io")
+        self.assertEqual(game["final_price"], 0)
+        self.assertEqual(game["end_date"], "2026-12-25T23:59:59Z")
+        self.assertEqual(
+            notifier.eligibility_rejection_reason(
+                game, now=datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+            ),
+            "eligible",
+        )
+
+    def test_native_override_does_not_allow_unrecognized_or_browser_platforms(self):
+        self.assertIsNone(notifier._verify_itch_product_page(
+            self.Session(),
+            "https://keyrif.itch.io/blankrelish2",
+            now=datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc),
+            native_platforms_override=["HTML5", "Browser"],
+        ))
+
+
 class SteamProductWatchlistTests(unittest.TestCase):
     STEAM_URL = "https://store.steampowered.com/app/844890/World_of_Warships_Starter_Pack_Ishizuchi/?cc=us&l=english"
     STEAM_PAGE = """<html><head>
-      <title>World of Warships — Starter Pack: Ishizuchi on Steam</title>
+      <title>Save 100% on World of Warships — Starter Pack: Ishizuchi on Steam</title>
       <meta property="og:image" content="https://cdn.example.test/ishizuchi.jpg">
       </head><body>
       <h1>World of Warships — Starter Pack: Ishizuchi</h1>
@@ -696,6 +751,20 @@ class SteamProductWatchlistTests(unittest.TestCase):
             notifier.eligibility_rejection_reason(game, now=fixed_now),
             "eligible",
         )
+
+    def test_steam_page_promotion_prefix_is_removed_from_message_title(self):
+        game = notifier._verify_steam_product_page(
+            self.Session(),
+            self.STEAM_URL,
+            package_id=1919031,
+            expected_title="World of Warships Starter Pack Ishizuchi",
+            start_date="2026-12-03T18:00:00Z",
+            end_date="2026-12-25T18:00:00Z",
+            allow_free_to_keep_dlc=True,
+            now=datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc),
+        )
+        self.assertIsNotNone(game)
+        self.assertEqual(game["title"], "World of Warships — Starter Pack: Ishizuchi")
 
     def test_steam_paid_or_nonzero_price_offer_is_rejected(self):
         paid_page = self.STEAM_PAGE.replace("-100% $24.20 $0.00", "-50% $24.20 $12.10")

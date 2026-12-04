@@ -2725,6 +2725,7 @@ def _verify_itch_product_page(
     session: requests.Session,
     product_url: str,
     now=None,
+    native_platforms_override: Any = None,
 ) -> dict[str, Any] | None:
     """Verify an itch.io product through its live data.json price and build metadata."""
     from datetime import datetime, timezone
@@ -2772,6 +2773,20 @@ def _verify_itch_product_page(
     if end_at is None or end_at <= now_at.astimezone(timezone.utc):
         log.info("itch.io skipped %s: sale end is missing or expired (%r)", data.get("title"), end_value)
         return None
+
+    # A small number of itch.io data.json responses omit the platform/build
+    # flags despite the product appearing in itch.io's own downloadable index.
+    # Permit only explicit native-platform overrides stored for that exact URL.
+    if not _itch_has_downloadable_build(data) and isinstance(native_platforms_override, (list, tuple, set)):
+        native_allowed = {"windows", "linux", "osx", "mac", "macos", "android"}
+        verified_overrides = sorted({
+            _normalised_text(value)
+            for value in native_platforms_override
+            if _normalised_text(value) in native_allowed
+        })
+        if verified_overrides:
+            data = dict(data)
+            data["platforms"] = verified_overrides
 
     if not _itch_has_downloadable_build(data):
         log.info("itch.io skipped %s: no verified downloadable native build", data.get("title") or product_url)
@@ -2856,6 +2871,7 @@ def _verify_steam_product_page(
     page_text, page_title, image_url = _page_text_and_meta(response.text)
 
     title = re.sub(r"\s+on Steam\s*$", "", page_title, flags=re.I).strip()
+    title = re.sub(r"^Save\s+100\s*%\s+on\s+", "", title, flags=re.I).strip()
     if not title:
         log.info("Steam skipped %s: official page has no product title", product_url)
         return None
@@ -2966,7 +2982,12 @@ def fetch_store_product_watchlist(session: requests.Session, now=None) -> tuple[
                     entry.get("start_date"),
                 )
             elif store == "itch":
-                record = _verify_itch_product_page(session, url, now=now)
+                record = _verify_itch_product_page(
+                    session,
+                    url,
+                    now=now,
+                    native_platforms_override=entry.get("native_platforms"),
+                )
             elif store == "steam":
                 record = _verify_steam_product_page(
                     session,
