@@ -119,13 +119,14 @@ class ItchEligibilityTests(unittest.TestCase):
         class Session:
             def get(self, url, **kwargs):
                 if "on-sale" in url:
+                    page = int((kwargs.get("params") or {}).get("page", 1))
                     return Response({
                         "content": (
                             '<div class="game_cell" data-game_id="77">'
                             '<a class="title game_link" href="https://examplegame.itch.io/demo">'
                             'Example Game</a></div>'
-                        ),
-                        "num_items": 1,
+                        ) if page == 1 else "",
+                        "num_items": 1 if page == 1 else 0,
                     })
                 if url.endswith("/data.json"):
                     return Response({
