@@ -104,6 +104,53 @@ class ItchEligibilityTests(unittest.TestCase):
             "downloads": [{"type": "html", "filename": "index.html"}],
         }))
 
+    def test_verified_free_itch_listing_returns_start_date_and_build_count(self):
+        class Response:
+            status_code = 200
+            headers = {}
+            def __init__(self, payload=None):
+                self.payload = payload
+                self.text = ""
+            def raise_for_status(self):
+                return None
+            def json(self):
+                return self.payload
+
+        class Session:
+            def get(self, url, **kwargs):
+                if "on-sale" in url:
+                    return Response({
+                        "content": (
+                            '<div class="game_cell" data-game_id="77">'
+                            '<a class="title game_link" href="https://examplegame.itch.io/demo">'
+                            'Example Game</a></div>'
+                        ),
+                        "num_items": 1,
+                    })
+                if url.endswith("/data.json"):
+                    return Response({
+                        "id": 77,
+                        "title": "Example Game",
+                        "price": "$0.00",
+                        "original_price": "$9.99",
+                        "sale": {
+                            "rate": 100,
+                            "start_date": "2026-11-26T00:00:00Z",
+                            "end_date": "2026-12-10T00:00:00Z",
+                        },
+                        "platforms": ["windows"],
+                        "downloads": [{"type": "default", "filename": "example-game-windows.zip"}],
+                    })
+                raise AssertionError(f"Unexpected URL: {url}")
+
+        with patch.object(notifier.time, "sleep"):
+            games, complete = notifier.fetch_itchio_games(Session())
+        self.assertTrue(complete)
+        self.assertEqual(len(games), 1)
+        self.assertEqual(games[0]["title"], "Example Game")
+        self.assertEqual(games[0]["start_date"], "2026-11-26T00:00:00Z")
+        self.assertEqual(games[0]["end_date"], "2026-12-10T00:00:00Z")
+
 
 class GamerPowerGogTests(unittest.TestCase):
     class Response:
@@ -716,7 +763,7 @@ class EpicMobileTests(unittest.TestCase):
                 return Response()
 
         session = Session()
-        games = notifier.fetch_epic_mobile_platform(session, "android")
+        games = notifier.fetch_epic_mobile_platform(session, "android", now=self.now)
         self.assertEqual(session.params["count"], 10)
         self.assertEqual(len(games), 1)
         self.assertEqual(games[0]["title"], "A Tiny Sticker Tale")
@@ -774,6 +821,15 @@ class EpicMobileTests(unittest.TestCase):
             "price": {"decimalPrice": 0},
             "purchaseStateEffectiveDate": "2026-11-26T16:00:00Z",
             "discount": {},
+        }]
+        self.assertIsNone(notifier._epic_mobile_active_claim(purchases, now=self.now))
+
+    def test_expired_mobile_claim_is_rejected(self):
+        purchases = [{
+            "purchaseType": "Claim",
+            "price": {"decimalPrice": 0},
+            "purchaseStateEffectiveDate": "2026-11-26T16:00:00Z",
+            "discount": {"discountEndDate": "2026-11-27T11:59:59Z"},
         }]
         self.assertIsNone(notifier._epic_mobile_active_claim(purchases, now=self.now))
 

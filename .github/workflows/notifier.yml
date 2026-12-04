@@ -22,7 +22,7 @@ permissions:
 
 concurrency:
   group: free-game-notifier-main
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   notify:

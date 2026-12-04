@@ -1731,11 +1731,12 @@ def _fetch_epic_mobile_catalog_product(
 def fetch_epic_mobile_platform(
     session: requests.Session,
     platform: str,
+    now=None,
 ) -> list[dict[str, Any]]:
     """Discover Epic mobile free games from the home module and known direct SKUs."""
     from datetime import datetime, timezone
 
-    now = datetime.now(timezone.utc)
+    now_at = now or datetime.now(timezone.utc)
     params = {
         # Keep the accepted mobile page size; count=30 returns HTTP 400.
         "count": 10,
@@ -1824,7 +1825,7 @@ def fetch_epic_mobile_platform(
             continue
         title = str(content.get("title") or "Unknown").strip()
         purchases = content.get("purchase") or []
-        active_claim = _epic_mobile_active_claim(purchases, now=now)
+        active_claim = _epic_mobile_active_claim(purchases, now=now_at)
         if active_claim is None:
             log.info("Epic %s mobile skipped %s: no active zero-price Claim with valid future expiry", platform, title)
             continue
@@ -1876,14 +1877,14 @@ def fetch_epic_mobile_platform(
     return normalized
 
 
-def fetch_epic_mobile_games(session: requests.Session) -> tuple[list[dict[str, Any]], bool]:
+def fetch_epic_mobile_games(session: requests.Session, now=None) -> tuple[list[dict[str, Any]], bool]:
     """Fetch Android and iOS independently; report partial mobile coverage."""
     games: list[dict[str, Any]] = []
     seen: set[str] = set()
     complete = True
     for platform in ("android", "ios"):
         try:
-            platform_games = fetch_epic_mobile_platform(session, platform)
+            platform_games = fetch_epic_mobile_platform(session, platform, now=now)
         except Exception:
             complete = False
             log.exception("Epic %s mobile feed could not be fetched; mobile coverage is PARTIAL", platform)
@@ -2160,7 +2161,8 @@ def fetch_itchio_games(
             )
             continue
 
-        end_value = (data.get("sale") or {}).get("end_date")
+        sale = data.get("sale") if isinstance(data.get("sale"), dict) else {}
+        end_value = sale.get("end_date")
         end_at = _parse_offer_datetime(end_value)
         if end_at is None or end_at <= now:
             log.info(
@@ -2169,6 +2171,7 @@ def fetch_itchio_games(
             )
             continue
 
+        builds = _itch_downloadable_builds(data)
         if not _itch_has_downloadable_build(data):
             log.info(
                 "itch.io skipped %s: HTML5/browser-only or no verified downloadable native build",
