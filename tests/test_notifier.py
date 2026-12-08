@@ -7,6 +7,9 @@ from unittest.mock import patch
 import notifier
 
 
+TEST_NOW = datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc)
+
+
 class PriceParsingTests(unittest.TestCase):
     def test_currency_decimal_is_not_scaled_as_minor_units(self):
         self.assertEqual(notifier._parse_price_display("$0.80"), 0.80)
@@ -200,7 +203,7 @@ class GamerPowerGogTests(unittest.TestCase):
             "status": "Active",
         }])
 
-        games, complete = notifier.fetch_gamerpower_gog_games(session)
+        games, complete = notifier.fetch_gamerpower_gog_games(session, now=TEST_NOW)
 
         self.assertTrue(complete)
         self.assertEqual(session.params, {
@@ -222,6 +225,11 @@ class GamerPowerGogTests(unittest.TestCase):
             "eligible",
         )
         self.assertTrue(notifier.game_key(game).startswith("gog:7321:offer:"))
+        expired_games, expired_complete = notifier.fetch_gamerpower_gog_games(
+            session, now=datetime(2026, 12, 8, 0, 0, tzinfo=timezone.utc)
+        )
+        self.assertTrue(expired_complete)
+        self.assertEqual(expired_games, [])
 
     def test_gog_feed_rejects_non_gog_platforms(self):
         session = self.Session([{
@@ -235,7 +243,7 @@ class GamerPowerGogTests(unittest.TestCase):
             "end_date": "2026-12-05 23:59:00",
             "status": "Active",
         }])
-        games, complete = notifier.fetch_gamerpower_gog_games(session)
+        games, complete = notifier.fetch_gamerpower_gog_games(session, now=TEST_NOW)
         self.assertTrue(complete)
         self.assertEqual(games, [])
 
@@ -251,7 +259,7 @@ class GamerPowerGogTests(unittest.TestCase):
             "end_date": "2026-12-05 23:59:00",
             "status": "Active",
         }])
-        games, complete = notifier.fetch_gamerpower_gog_games(session)
+        games, complete = notifier.fetch_gamerpower_gog_games(session, now=TEST_NOW)
         self.assertTrue(complete)
         self.assertEqual(games, [])
 
@@ -267,7 +275,7 @@ class GamerPowerGogTests(unittest.TestCase):
             "end_date": "N/A",
             "status": "Active",
         }])
-        games, complete = notifier.fetch_gamerpower_gog_games(session)
+        games, complete = notifier.fetch_gamerpower_gog_games(session, now=TEST_NOW)
         self.assertTrue(complete)
         self.assertEqual(games, [])
 
@@ -310,7 +318,7 @@ class GamerPowerAllPlatformTests(unittest.TestCase):
             "status": "Active",
         }])
 
-        games, complete = notifier.fetch_gamerpower_all_platform_games(session)
+        games, complete = notifier.fetch_gamerpower_all_platform_games(session, now=TEST_NOW)
 
         self.assertTrue(complete)
         self.assertEqual(session.params, {"type": "game", "sort-by": "date"})
@@ -328,6 +336,11 @@ class GamerPowerAllPlatformTests(unittest.TestCase):
             ),
             "eligible",
         )
+        expired_games, expired_complete = notifier.fetch_gamerpower_all_platform_games(
+            session, now=datetime(2026, 12, 8, 0, 0, tzinfo=timezone.utc)
+        )
+        self.assertTrue(expired_complete)
+        self.assertEqual(expired_games, [])
 
     def test_all_platform_feed_excludes_dlc_and_unknown_price(self):
         session = self.Session([
@@ -342,7 +355,7 @@ class GamerPowerAllPlatformTests(unittest.TestCase):
                 "open_giveaway_url": "https://www.gamerpower.com/open/unpriced",
             },
         ])
-        games, complete = notifier.fetch_gamerpower_all_platform_games(session)
+        games, complete = notifier.fetch_gamerpower_all_platform_games(session, now=TEST_NOW)
         self.assertTrue(complete)
         self.assertEqual(games, [])
 
@@ -858,7 +871,7 @@ class ExternalRssDiscoveryTests(unittest.TestCase):
             [{"name": "Mock sale feed", "url": "https://feeds.example.test/sales.xml"}],
             create=True,
         ):
-            games, complete = notifier.fetch_free_game_rss_feeds(session)
+            games, complete = notifier.fetch_free_game_rss_feeds(session, now=TEST_NOW)
         self.assertTrue(complete)
         self.assertEqual(games, [])
 
@@ -876,7 +889,7 @@ class ExternalRssDiscoveryTests(unittest.TestCase):
             [{"name": "Mock free-to-keep feed", "url": "https://feeds.example.test/free.xml"}],
             create=True,
         ):
-            games, complete = notifier.fetch_free_game_rss_feeds(session)
+            games, complete = notifier.fetch_free_game_rss_feeds(session, now=TEST_NOW)
         self.assertTrue(complete)
         self.assertEqual(len(games), 1)
         self.assertEqual(games[0]["title"], "Example Free Game")
@@ -890,6 +903,11 @@ class ExternalRssDiscoveryTests(unittest.TestCase):
             ),
             "eligible",
         )
+        expired_games, expired_complete = notifier.fetch_free_game_rss_feeds(
+            session, now=datetime(2026, 12, 8, 0, 0, tzinfo=timezone.utc)
+        )
+        self.assertTrue(expired_complete)
+        self.assertEqual(expired_games, [])
 
 class EpicMobileTests(unittest.TestCase):
     def setUp(self):

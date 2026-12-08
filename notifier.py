@@ -11,6 +11,7 @@ import re
 import sys
 import time
 import xml.etree.ElementTree as ET
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -644,6 +645,8 @@ def _gamerpower_platform_label(raw_platforms: Any, item: dict[str, Any]) -> str:
 
 def fetch_gamerpower_all_platform_games(
     session: requests.Session,
+    *,
+    now: datetime | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Fetch the complete active full-game feed, covering all GamerPower platforms."""
     params = {"type": "game", "sort-by": "date"}
@@ -705,9 +708,9 @@ def fetch_gamerpower_all_platform_games(
         log.error("GamerPower all-platform feed returned unexpected payload type %s", type(payload).__name__)
         return [], False
 
-    from datetime import datetime, timezone
+    from datetime import timezone
 
-    now = datetime.now(timezone.utc)
+    now = now or datetime.now(timezone.utc)
     discovered: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     rejection_counts: dict[str, int] = {}
@@ -795,6 +798,8 @@ def fetch_gamerpower_all_platform_games(
 
 def fetch_gamerpower_gog_games(
     session: requests.Session,
+    *,
+    now: datetime | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Fetch active GOG full-game giveaways from GamerPower's documented GOG filter."""
     params = {
@@ -861,9 +866,9 @@ def fetch_gamerpower_gog_games(
         log.error("GamerPower GOG returned unexpected payload type %s", type(payload).__name__)
         return [], False
 
-    from datetime import datetime, timezone
+    from datetime import timezone
 
-    now = datetime.now(timezone.utc)
+    now = now or datetime.now(timezone.utc)
     discovered: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
 
@@ -3083,11 +3088,16 @@ def _rss_store_urls(text_value: str) -> list[str]:
     return urls
 
 
-def fetch_free_game_rss_feeds(session: requests.Session) -> tuple[list[dict[str, Any]], bool]:
+def fetch_free_game_rss_feeds(
+    session: requests.Session,
+    *,
+    now: datetime | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
     """Use independent tracker feeds for discovery, then verify supported stores."""
-    from datetime import datetime, timezone
+    from datetime import timezone
     from email.utils import parsedate_to_datetime
 
+    run_now = now or datetime.now(timezone.utc)
     discovered: list[dict[str, Any]] = []
     complete = True
     feeds = getattr(config, "FREE_GAME_RSS_FEEDS", [])
@@ -3158,7 +3168,7 @@ def fetch_free_game_rss_feeds(session: requests.Session) -> tuple[list[dict[str,
 
             end_value = _rss_expiry_value(combined)
             end_at = _parse_offer_datetime(end_value, date_only_end=True) if end_value else None
-            if end_at is None or end_at <= datetime.now(timezone.utc):
+            if end_at is None or end_at <= run_now:
                 continue
 
             original_price = _rss_original_price(combined)
@@ -3182,7 +3192,7 @@ def fetch_free_game_rss_feeds(session: requests.Session) -> tuple[list[dict[str,
             if family == "epic":
                 # Third-party RSS is discovery only. Epic itself must prove the
                 # current zero-price Base Game and the live end time.
-                game = _verify_epic_product_page(session, store_url, platform)
+                game = _verify_epic_product_page(session, store_url, platform, now=run_now)
                 if not game:
                     continue
             elif family == "stove":
