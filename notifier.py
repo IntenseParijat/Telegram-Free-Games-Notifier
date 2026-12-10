@@ -11,7 +11,7 @@ import re
 import sys
 import time
 import xml.etree.ElementTree as ET
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -1127,7 +1127,11 @@ def _stove_page_title_and_metadata(page_html: str) -> tuple[str, str | None, str
     return title, valid_http_url(image), expiry
 
 
-def fetch_stove_games(session: requests.Session) -> tuple[list[dict[str, Any]], bool]:
+def fetch_stove_games(
+    session: requests.Session,
+    *,
+    now: datetime | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
     """Discover current STOVE freebies from its price monitor, verify on the official store."""
     discovery_urls = (
         # Bounded recent/low-price/price-change indexes; direct watches are
@@ -1165,6 +1169,7 @@ def fetch_stove_games(session: requests.Session) -> tuple[list[dict[str, Any]], 
 
     from datetime import datetime, timezone
 
+    run_now = now or datetime.now(timezone.utc)
     all_candidate_count = len(candidates)
     if all_candidate_count > MAX_STOVE_CANDIDATE_CHECKS:
         all_complete = False
@@ -1206,7 +1211,7 @@ def fetch_stove_games(session: requests.Session) -> tuple[list[dict[str, Any]], 
             continue
 
         end_at = _parse_offer_datetime(end_value, date_only_end=True) if end_value else None
-        if end_value and (end_at is None or end_at <= datetime.now(timezone.utc)):
+        if end_value and (end_at is None or end_at <= run_now):
             log.info("STOVE skipped %s: official offer expiry is invalid or expired (%r)", candidate["title"], end_value)
             continue
 
@@ -1248,8 +1253,11 @@ def fetch_stove_games(session: requests.Session) -> tuple[list[dict[str, Any]], 
 
 def fetch_gamerpower_mobile_games(
     session: requests.Session,
+    *,
+    now: datetime | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Fetch active Android/iOS full-game giveaways and report feed health."""
+    run_now = now or datetime.now(timezone.utc)
     discovered: list[dict[str, Any]] = []
     all_complete = True
     by_giveaway: dict[tuple[str, str], dict[str, Any]] = {}
@@ -1353,8 +1361,7 @@ def fetch_gamerpower_mobile_games(
 
             end_value = item.get("end_date")
             end_at = _parse_offer_datetime(end_value, date_only_end=True)
-            from datetime import datetime, timezone
-            if end_at is None or end_at <= datetime.now(timezone.utc):
+            if end_at is None or end_at <= run_now:
                 log.info(
                     "GamerPower skipped %s: missing or expired end_date=%r",
                     title, end_value,
@@ -2064,12 +2071,12 @@ def _fetch_itch_sale_page(session: requests.Session, page: int) -> tuple[list[di
 def fetch_itchio_games(
     session: requests.Session,
     priority_titles: list[str] | tuple[str, ...] = (),
+    *,
+    now: datetime | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Discover itch.io freebies, prioritizing titles surfaced by the broad giveaway feed."""
 
-    from datetime import datetime, timezone
-
-    now = datetime.now(timezone.utc)
+    now_at = now or datetime.now(timezone.utc)
     games: list[dict[str, Any]] = []
     seen_pages: set[tuple[str, ...]] = set()
     candidates_by_url: dict[str, dict[str, Any]] = {}
@@ -2177,7 +2184,7 @@ def fetch_itchio_games(
         sale = data.get("sale") if isinstance(data.get("sale"), dict) else {}
         end_value = sale.get("end_date")
         end_at = _parse_offer_datetime(end_value)
-        if end_at is None or end_at <= now:
+        if end_at is None or end_at <= now_at:
             log.info(
                 "itch.io skipped %s: sale expiry missing/expired (%r)",
                 data.get("title") or title_hint, end_value,
@@ -2658,10 +2665,10 @@ def _verify_stove_product_page(
     original_price: Any,
     discovery_url: str = "https://stove.weava.kr/",
     start_date: str | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any] | None:
     """Verify a STOVE product's current 100%-off state on its official page."""
-    from datetime import datetime, timezone
-
+    now_at = now or datetime.now(timezone.utc)
     response = session.get(
         product_url,
         headers={
@@ -2688,7 +2695,7 @@ def _verify_stove_product_page(
         return None
 
     end_at = _parse_offer_datetime(end_value, date_only_end=True) if end_value else None
-    if end_value and (end_at is None or end_at <= datetime.now(timezone.utc)):
+    if end_value and (end_at is None or end_at <= now_at):
         log.info("STOVE product check skipped %s: official expiry is invalid/expired (%r)", product_url, end_value)
         return None
 
@@ -2985,6 +2992,7 @@ def fetch_store_product_watchlist(session: requests.Session, now=None) -> tuple[
                     entry.get("original_price"),
                     str(entry.get("discovery_url") or "https://stove.weava.kr/"),
                     entry.get("start_date"),
+                    now=now,
                 )
             elif store == "itch":
                 record = _verify_itch_product_page(
@@ -3288,8 +3296,13 @@ def _filter_gamerpower_itchio_records(
     return kept, rejected
 
 
-def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
-    """Fetch every store independently, then mobile sources, preserving partial results."""
+def fetch_all_games(
+    api_key: str | None,
+    *,
+    now: datetime | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Fetch every store against one UTC instant, preserving partial source results."""
+    run_now = now or datetime.now(timezone.utc)
     # Epic PC is read from Epic's official active-promotions feed below.
     platforms: tuple[str, ...] = ("Steam", "PlayStation", "Xbox")
     all_games: list[dict[str, Any]] = []
@@ -3329,7 +3342,7 @@ def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
         # Direct product monitors run first so known store exceptions are
         # checked before any broad/slow discovery source.
         try:
-            watched_games, watched_complete = fetch_store_product_watchlist(session)
+            watched_games, watched_complete = fetch_store_product_watchlist(session, now=run_now)
         except Exception:
             log.exception("Direct store product watchlist failed")
             watched_games, watched_complete = [], False
@@ -3351,7 +3364,7 @@ def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
         # Epic PC giveaway source of truth: current zero-price BASE_GAME promotions.
         # Upcoming promotions are deliberately excluded until their start time.
         try:
-            epic_pc_games, epic_pc_complete = fetch_epic_pc_games(session)
+            epic_pc_games, epic_pc_complete = fetch_epic_pc_games(session, now=run_now)
         except Exception:
             all_complete = False
             log.exception("Epic official PC promotions feed failed")
@@ -3363,7 +3376,7 @@ def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
         # documented platforms in one request. It complements store-native
         # feeds and recovers product-level promotions omitted by Epic's list.
         try:
-            all_platform_games, all_platform_complete = fetch_gamerpower_all_platform_games(session)
+            all_platform_games, all_platform_complete = fetch_gamerpower_all_platform_games(session, now=run_now)
         except Exception:
             log.exception("GamerPower all-platform feed failed")
             all_platform_games, all_platform_complete = [], False
@@ -3378,7 +3391,7 @@ def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
             if _platform_family(game.get("platform")) == "itch.io"
         ]
         try:
-            itch_games, itch_complete = fetch_itchio_games(session, priority_titles=itch_priority_titles)
+            itch_games, itch_complete = fetch_itchio_games(session, priority_titles=itch_priority_titles, now=run_now)
         except Exception:
             log.exception("itch.io active-sales feed failed")
             itch_games, itch_complete = [], False
@@ -3397,7 +3410,7 @@ def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
         # API. Discover candidate free GAME cards from its price monitor, then
         # require the official STOVE product page to confirm 100% off.
         try:
-            stove_games, stove_complete = fetch_stove_games(session)
+            stove_games, stove_complete = fetch_stove_games(session, now=run_now)
         except Exception:
             log.exception("STOVE discovery and verification failed")
             stove_games, stove_complete = [], False
@@ -3407,7 +3420,7 @@ def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
         # Independent RSS sources broaden discovery across platforms/devices.
         # Epic and STOVE RSS candidates still require official product-page checks.
         try:
-            rss_games, rss_complete = fetch_free_game_rss_feeds(session)
+            rss_games, rss_complete = fetch_free_game_rss_feeds(session, now=run_now)
         except Exception:
             log.exception("Independent free-game RSS discovery failed")
             rss_games, rss_complete = [], False
@@ -3417,7 +3430,7 @@ def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
         # Epic mobile is a separate API; PC freeGames/promotions does not include
         # all Android/iOS giveaway listings.
         try:
-            mobile_games, mobile_complete = fetch_epic_mobile_games(session)
+            mobile_games, mobile_complete = fetch_epic_mobile_games(session, now=run_now)
         except Exception:
             log.exception("Epic mobile feeds failed")
             mobile_games, mobile_complete = [], False
@@ -3427,7 +3440,7 @@ def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
         # Independent active-giveaway aggregator. Query type=game to exclude
         # loot/DLC/beta, and query platforms separately as documented.
         try:
-            gamerpower_games, gamerpower_complete = fetch_gamerpower_mobile_games(session)
+            gamerpower_games, gamerpower_complete = fetch_gamerpower_mobile_games(session, now=run_now)
         except Exception:
             log.exception("GamerPower mobile fallback failed")
             gamerpower_games, gamerpower_complete = [], False
@@ -3437,7 +3450,7 @@ def fetch_all_games(api_key: str | None) -> tuple[list[dict[str, Any]], bool]:
         # GOG has its own GamerPower platform filter; mobile-only discovery
         # must not be expected to return desktop GOG giveaways.
         try:
-            gog_games, gog_complete = fetch_gamerpower_gog_games(session)
+            gog_games, gog_complete = fetch_gamerpower_gog_games(session, now=run_now)
         except Exception:
             log.exception("GamerPower GOG feed failed")
             gog_games, gog_complete = [], False
@@ -3470,7 +3483,11 @@ def _epic_offer_group(groups: Any) -> list[dict[str, Any]]:
     return flattened
 
 
-def fetch_epic_pc_games(session: requests.Session) -> tuple[list[dict[str, Any]], bool]:
+def fetch_epic_pc_games(
+    session: requests.Session,
+    *,
+    now: datetime | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
     """Fetch only currently active, zero-price Epic BASE_GAME promotions."""
     from datetime import datetime, timezone
 
@@ -3511,7 +3528,7 @@ def fetch_epic_pc_games(session: requests.Session) -> tuple[list[dict[str, Any]]
     if not isinstance(elements, list):
         raise RuntimeError("Epic promotions response has no data.Catalog.searchStore.elements array")
 
-    now = datetime.now(timezone.utc)
+    now_at = now or datetime.now(timezone.utc)
     normalized: list[dict[str, Any]] = []
     rejected: dict[str, int] = {}
 
@@ -3540,7 +3557,7 @@ def fetch_epic_pc_games(session: requests.Session) -> tuple[list[dict[str, Any]]
             if start_at is None or end_at is None:
                 rejected["invalid_window"] = rejected.get("invalid_window", 0) + 1
                 continue
-            if start_at <= now < end_at:
+            if start_at <= now_at < end_at:
                 active.append((start_at, end_at, offer))
 
         if not active:
@@ -3553,7 +3570,7 @@ def fetch_epic_pc_games(session: requests.Session) -> tuple[list[dict[str, Any]]
                     free_price = float(discount.get("discountPercentage")) == 0
                 except (TypeError, ValueError):
                     free_price = False
-                if free_price and start_at is not None and start_at > now:
+                if free_price and start_at is not None and start_at > now_at:
                     is_upcoming = True
                     break
             reason = "upcoming_not_yet_free" if is_upcoming else "no_active_zero_price_promotion"
@@ -4174,12 +4191,14 @@ def _targeted_metadata_enrichment(
     session: requests.Session,
     api_key: str | None,
     games: list[dict[str, Any]],
+    *,
+    now: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Enrich only verified eligible candidates, with a small lookup budget."""
     enriched = list(games)
     targets = [
         game for game in enriched
-        if is_eligible_temporary_offer(game)
+        if is_eligible_temporary_offer(game, now=now)
         and str(game.get("title") or "").strip()
         and (
             not game.get("description")
@@ -4259,7 +4278,8 @@ async def run_notifier() -> None:
     channel = required_env("TELEGRAM_CHANNEL")
     session_string = required_env("TELEGRAM_SESSION")
 
-    games, scan_complete = fetch_all_games(api_key)
+    run_now = datetime.now(timezone.utc)
+    games, scan_complete = fetch_all_games(api_key, now=run_now)
     if not games:
         log.info("API returned an empty catalogue; leaving state untouched")
         if not scan_complete:
@@ -4270,15 +4290,15 @@ async def run_notifier() -> None:
     # before eligibility filtering. Catalogue fields cannot create or alter
     # promotion dates, price or is_free state.
     with requests.Session() as metadata_session:
-        games = _targeted_metadata_enrichment(metadata_session, api_key, games)
+        games = _targeted_metadata_enrichment(metadata_session, api_key, games, now=run_now)
 
     current_games: dict[str, dict[str, Any]] = {}
     rejection_counts: dict[str, int] = {}
     for game in games:
-        if is_eligible_temporary_offer(game):
+        if is_eligible_temporary_offer(game, now=run_now):
             current_games[game_key(game)] = game
         else:
-            reason = eligibility_rejection_reason(game)
+            reason = eligibility_rejection_reason(game, now=run_now)
             rejection_counts[reason] = rejection_counts.get(reason, 0) + 1
     log.info("Eligibility rejection breakdown: %s", json.dumps(rejection_counts, sort_keys=True))
     log.info(

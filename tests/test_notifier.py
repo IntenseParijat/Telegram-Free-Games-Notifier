@@ -157,12 +157,18 @@ class ItchEligibilityTests(unittest.TestCase):
                 raise AssertionError(f"Unexpected URL: {url}")
 
         with patch.object(notifier.time, "sleep"):
-            games, complete = notifier.fetch_itchio_games(Session())
+            games, complete = notifier.fetch_itchio_games(Session(), now=TEST_NOW)
         self.assertTrue(complete)
         self.assertEqual(len(games), 1)
         self.assertEqual(games[0]["title"], "Example Game")
         self.assertEqual(games[0]["start_date"], "2026-11-26T00:00:00Z")
         self.assertEqual(games[0]["end_date"], "2026-12-10T00:00:00Z")
+
+        expired_games, expired_complete = notifier.fetch_itchio_games(
+            Session(), now=datetime(2026, 12, 11, 0, 0, tzinfo=timezone.utc)
+        )
+        self.assertTrue(expired_complete)
+        self.assertEqual(expired_games, [])
 
 
 class GamerPowerGogTests(unittest.TestCase):
@@ -1124,6 +1130,48 @@ class EpicPcAndSourceIsolationTests(unittest.TestCase):
             "final_price_not_zero",
         )
 
+
+class RunClockPropagationTests(unittest.TestCase):
+    def test_one_utc_instant_is_shared_by_all_time_sensitive_sources(self):
+        calls = {}
+        fixed_now = TEST_NOW
+
+        def empty_source(name):
+            def run(*args, **kwargs):
+                calls.setdefault(name, []).append(kwargs.get("now"))
+                return [], True
+            return run
+
+        source_names = (
+            "fetch_store_product_watchlist",
+            "fetch_epic_pc_games",
+            "fetch_gamerpower_all_platform_games",
+            "fetch_itchio_games",
+            "fetch_stove_games",
+            "fetch_free_game_rss_feeds",
+            "fetch_epic_mobile_games",
+            "fetch_gamerpower_mobile_games",
+            "fetch_gamerpower_gog_games",
+        )
+        patches = [
+            patch.object(notifier, name, side_effect=empty_source(name))
+            for name in source_names
+        ]
+        with patch.object(notifier.requests, "Session"):
+            with patch.object(notifier, "_fetch_platform_games", return_value=([], True)):
+                for source_patch in patches:
+                    source_patch.start()
+                try:
+                    games, complete = notifier.fetch_all_games(None, now=fixed_now)
+                finally:
+                    for source_patch in reversed(patches):
+                        source_patch.stop()
+
+        self.assertTrue(complete)
+        self.assertEqual(games, [])
+        self.assertEqual(set(calls), set(source_names))
+        for name in source_names:
+            self.assertEqual(calls[name], [fixed_now], name)
 
 if __name__ == "__main__":
     unittest.main()
