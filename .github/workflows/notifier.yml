@@ -6,13 +6,16 @@ on:
       - main
     paths:
       - "notifier.py"
+      - "schedule_guard.py"
       - "README.md"
       - "tests/**"
       - "config.py"
       - "requirements.txt"
       - ".github/workflows/notifier.yml"
   schedule:
-    - cron: "17 */6 * * *"
+    # Hourly heartbeat. The cadence guard runs the notifier only when six
+    # hours have passed since the last successful scan.
+    - cron: "37 * * * *"
   workflow_dispatch:
 
 # Keep workflow validation active for test-only commits; do not silently skip CI.
@@ -52,9 +55,19 @@ jobs:
           python -m py_compile notifier.py config.py
           python -m unittest discover -s tests -v
 
+      - name: Check six-hour scan interval
+        id: cadence
+        if: github.event_name == 'schedule'
+        run: |
+          set -euo pipefail
+          python schedule_guard.py check --state data/scheduler_state.json --interval-hours 6 --github-output "$GITHUB_OUTPUT"
+
       - name: Run notifier
         id: notifier
-        if: github.event_name != 'push' || vars.RUN_NOTIFIER_ON_PUSH == 'true' || contains(github.event.head_commit.message, '[deliver-games]')
+        if: >-
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'schedule' && steps.cadence.outputs.should_run == 'true') ||
+          (github.event_name == 'push' && (vars.RUN_NOTIFIER_ON_PUSH == 'true' || contains(github.event.head_commit.message, '[deliver-games]')))
         env:
           FREEGAMERADAR_API_KEY: ${{ secrets.FREEGAMERADAR_API_KEY }}
           FREEGAMERADAR_API_LIMIT: ${{ vars.FREEGAMERADAR_API_LIMIT }}
@@ -63,6 +76,10 @@ jobs:
           TELEGRAM_SESSION: ${{ secrets.TELEGRAM_SESSION }}
           TELEGRAM_CHANNEL: ${{ secrets.TELEGRAM_CHANNEL }}
         run: python notifier.py
+
+      - name: Record successful scan time
+        if: steps.notifier.outcome == 'success'
+        run: python schedule_guard.py record --state data/scheduler_state.json
 
       - name: Commit duplicate-tracking state
         if: always() && (github.event_name != 'push' || vars.RUN_NOTIFIER_ON_PUSH == 'true' || contains(github.event.head_commit.message, '[deliver-games]'))
@@ -77,6 +94,9 @@ jobs:
           fi
 
           git add data/seen_games.json
+          if [[ "${{ steps.notifier.outcome }}" == "success" ]]; then
+            git add data/scheduler_state.json
+          fi
           if git diff --cached --quiet; then
             echo "Duplicate state did not change."
             exit 0

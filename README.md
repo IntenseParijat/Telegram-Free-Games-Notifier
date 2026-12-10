@@ -1,37 +1,60 @@
 # Telegram Free Games Notifier
 
-Checks Epic's official PC promotions API, Epic's Android/iOS mobile storefront, a broad GamerPower full-game feed across PC/console/mobile stores, STOVE's recent free-game and price-change listings with official-page verification, FreeGameRadar for Steam/PlayStation/Xbox discovery, GamerPower GOG giveaways, and verified downloadable itch.io sales. It posts eligible free-to-keep full games to Telegram using Telethon.
+A multi-store, multi-platform giveaway notifier for Telegram. It discovers time-limited, normally paid full-game offers from PC stores, consoles and mobile storefronts, verifies offers against official store pages where supported, and posts new eligible offers once.
+
+**This is not an Epic-only notifier.** Current discovery includes Steam, Epic Games Store, GOG, itch.io, STOVE, PlayStation, Xbox, Nintendo Switch, Android, iOS and other storefront labels exposed by the configured feeds. Coverage depends on what the upstream sources publish; no single feed provides a complete catalogue of every giveaway.
+
+## What it monitors
+
+| Source | Stores / platforms covered | How offers are discovered and checked |
+| --- | --- | --- |
+| **FreeGameRadar** | Steam, PlayStation, Xbox | Paginated platform feeds provide discovery. Epic aggregator rows are not treated as proof of an Epic giveaway. |
+| **Epic Games Store** | PC, Android and iOS | PC offers come from Epic's official promotions feed. Mobile offers come from Epic's separate storefront Claim feed. Both must show an active zero-price claim and a positive normal price. |
+| **GamerPower** | Broad PC, console and mobile store coverage; dedicated GOG, Android and iOS filters | The all-platform `type=game` feed complements store feeds. Records need a positive advertised value, valid claim URL and future expiry. Dedicated filters are also queried for GOG and mobile. |
+| **itch.io** | Downloadable PC games | The active-sales index is only candidate discovery. Each game must pass its official `/data.json` price, sale-rate, expiry and downloadable-native-build checks. Configured direct watches are also checked. |
+| **STOVE** | STOVE PC games | A third-party price monitor discovers candidate full games. Each candidate is checked against the official STOVE product page for a current 100%-off offer and a positive former price. |
+| **RSS / Atom** | Stores and devices represented by the configured feeds | LootScraper and SaveSpawn provide independent discovery. Entries need explicit free/giveaway evidence, a positive normal price, a future expiry and a supported store link. Epic and STOVE entries are rechecked on their official pages. |
+| **Direct product watchlist** | Currently configured Epic, STOVE, itch.io and Steam product URLs | Products in `STORE_PRODUCT_WATCHLIST` are rechecked live every scan. A URL in the list never makes an offer eligible by itself. |
+
+### Store and platform notes
+
+- **Steam:** FreeGameRadar and the configured RSS sources can discover offers. The direct watchlist also checks a specific Steam free-to-keep offer. The special DLC exception is restricted to that explicitly configured offer after the official Steam page confirms the price, title, dates and free-to-keep wording; ordinary DLC remains excluded.
+- **Epic Games Store:** The official PC promotions feed and separate Android/iOS storefront feed are used. An Epic listing discovered through a third party must be confirmed by Epic before it can be posted. If Epic blocks its product HTML with HTTP 403, the notifier falls back to Epic's public catalogue GraphQL endpoint.
+- **GOG:** GamerPower's documented GOG filter is checked independently. The returned record must identify GOG, represent a full game, have a positive normal value, a valid claim redirect and an unexpired end date.
+- **itch.io:** A 100%-off label alone is insufficient. The live amount must be exactly zero, the original price must be positive, the sale must be active, and a downloadable native build must be verified. HTML5/browser-only titles and paid discounts such as 90% off are excluded.
+- **STOVE:** The price-monitor site is an unofficial discovery aid, not the final authority. Only a candidate whose official STOVE product page currently confirms 100% off can qualify. When STOVE does not publish an expiry timestamp, the notifier does not invent one; it checks the live official price again on later scans.
+- **Other storefronts:** The GamerPower all-platform feed and configured RSS feeds may identify Prime Gaming, Ubisoft Connect, EA app, Battle.net, Nintendo Switch, DRM-Free and other labels. These are accepted only when they satisfy the applicable feed eligibility checks. A store appearing in a platform list does not mean every promotion on that store is covered.
 
 ## Setup
 
 1. Create a Telegram API application at [my.telegram.org](https://my.telegram.org).
-2. Generate a Telethon StringSession using the instructions below.
+2. Generate a Telethon StringSession (instructions below).
 3. Add these repository secrets under **Settings → Secrets and variables → Actions**:
 
    | Secret | Value |
    | --- | --- |
-   | `TELEGRAM_API_ID` | Telegram API ID |
+   | `TELEGRAM_API_ID` | Numeric Telegram API ID |
    | `TELEGRAM_API_HASH` | Telegram API hash |
    | `TELEGRAM_SESSION` | Telethon StringSession |
-   | `TELEGRAM_CHANNEL` | Channel username or numeric ID, e.g. `@IntenseGaming` |
+   | `TELEGRAM_CHANNEL` | Destination channel username or numeric ID, e.g. `@IntenseGaming` |
    | `FREEGAMERADAR_API_KEY` | Optional FreeGameRadar API key |
 
-Optional GitHub Actions repository variable: `FREEGAMERADAR_API_LIMIT`. Leave it unset for the default tier-based size (100 with a key, 25 without one). Set it to `200` only when the FreeGameRadar key is on the Pro tier.
-
 4. Make the Telegram account used for the session an administrator of the destination channel with permission to post.
-5. Review and edit `config.py`.
-6. Enable GitHub Actions and run **Actions → Free Game Notifier → Run workflow**.
+5. Review `config.py` and enable GitHub Actions.
+6. Use **Actions → Free Game Notifier → Run workflow** for an immediate manual scan.
+
+Optional repository variable: `FREEGAMERADAR_API_LIMIT`. Leave it unset for the default page size (100 with an API key, 25 without one). Set it to `200` only when the FreeGameRadar key is on its Pro tier.
 
 ## Generate a Telethon StringSession
 
-A StringSession lets GitHub Actions authenticate as your Telegram account without requiring an interactive login on every scheduled run.
+A StringSession allows GitHub Actions to authenticate through Telethon without an interactive login on every run.
 
 ### Get Telegram API credentials
 
 1. Sign in at [my.telegram.org](https://my.telegram.org).
 2. Open **API development tools**.
-3. Create an application if you have not already done so.
-4. Copy the numeric **App api_id** and **App api_hash**.
+3. Create an application if necessary.
+4. Copy the numeric `api_id` and `api_hash`.
 
 ### Generate the session on Windows
 
@@ -42,163 +65,102 @@ py -m pip install --upgrade pip
 py -m pip install --upgrade Telethon
 ```
 
-Download [generate_string_session.py](https://github.com/IntenseParijat/Telegram-Free-Games-Notifier/blob/main/generate_string_session.py), enter your API ID and API hash in the file, and run:
+Download [generate_string_session.py](https://github.com/IntenseParijat/Telegram-Free-Games-Notifier/blob/main/generate_string_session.py), enter your API ID and API hash, then run:
 
 ```powershell
 py generate_string_session.py
 ```
 
-Enter your phone number including country code, the login code sent by Telegram, and your two-step verification password if enabled. The script prints the StringSession.
+Enter your phone number including country code, the login code sent by Telegram, and your two-step verification password if enabled. Copy the complete StringSession output into the `TELEGRAM_SESSION` repository secret.
 
-Copy the entire string and add it as the `TELEGRAM_SESSION` repository secret. Do not commit it or share it.
-
-### Add repository secrets
-
-Open **Settings → Secrets and variables → Actions → New repository secret** and add the values listed in the Setup table.
-
-A StringSession is effectively a login credential for your Telegram account. Anyone with it may be able to access that account. Keep it only in GitHub Secrets. If exposed, revoke the session from Telegram **Settings → Devices / Active Sessions** and generate a new one.
+A StringSession is effectively a login credential. Never commit it or share it. If it is exposed, revoke the session from Telegram **Settings → Devices / Active Sessions** and generate a replacement.
 
 ## Configuration
 
+Edit `config.py`:
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `SEND_EXISTING_ON_FIRST_RUN` | `True` | Post all existing listings on the first scan, or silently seed the baseline. |
-| `RUN_INTERVAL_HOURS` | `6` | Informational only. Edit the workflow cron expression to change the actual schedule. |
-| `TELEGRAM_CHANNEL_TAG` | `@IntenseGaming` | First footer line; set to `""` to disable. |
-| `TELEGRAM_FOOTER` | `Powered By [Intense Network](t.me/IntenseNetwork)` | Second footer line; set to `""` to disable. |
-| `DISPLAY_FIELDS` | See `config.py` | Controls the description, image and platform display. Category, discount, price, IDs and timestamps are intentionally omitted from captions. |
+| `SEND_EXISTING_ON_FIRST_RUN` | `True` | On a genuinely new state file, post the current eligible catalogue (`True`) or silently seed it (`False`). |
+| `RUN_INTERVAL_HOURS` | `6` | Informational compatibility setting. The workflow cadence guard also uses a six-hour minimum interval. |
+| `TELEGRAM_CHANNEL_TAG` | `@IntenseGaming` | First footer line. Set to `""` to disable. |
+| `TELEGRAM_FOOTER` | `Powered By [Intense Network](t.me/IntenseNetwork)` | Second footer line. Set to `""` to disable. |
+| `STORE_PRODUCT_WATCHLIST` | See `config.py` | Official product URLs checked on every actual scan. |
+| `FREE_GAME_RSS_FEEDS` | LootScraper and SaveSpawn | Independent RSS/Atom discovery feeds. |
+| `DISPLAY_FIELDS` | See `config.py` | Controls which supported metadata fields appear in Telegram captions. |
 
 ### First-run behaviour
 
-- `False`: the first successful scan silently records the current free games as the baseline. Only games added later are posted.
-- `True`: the first successful scan posts all currently free games and records the catalogue to prevent repeats.
+- `False`: the first complete scan records the current eligible offers as the baseline without posting them.
+- `True`: the first complete scan posts currently eligible offers and records them to prevent repeats.
 
-The repository tracks `data/seen_games.json` from the start. It contains the previously recorded game IDs so those titles are not reposted. If you deliberately remove or clear the database, the next complete scan follows `SEND_EXISTING_ON_FIRST_RUN`: `True` posts the currently returned catalogue, while `False` silently seeds it as the baseline. After the database has been populated, changing this option does not replay existing games.
+The repository already contains `data/seen_games.json`. It stores offers that have been delivered so they are not reposted. Do not delete or replace it unless you intentionally want to reset duplicate tracking. Changing `SEND_EXISTING_ON_FIRST_RUN` after the state file has been populated does not replay old offers.
 
-### Schedule
+### Direct product watches
 
-The actual schedule is defined by the `cron` expression in `.github/workflows/notifier.yml` (currently every six hours at minute 17 UTC). Edit that expression to change the scheduled interval. `RUN_INTERVAL_HOURS` in `config.py` is retained as an informational compatibility setting and does not change GitHub's schedule. GitHub scheduled runs are best-effort and may be delayed.
+Add entries to `STORE_PRODUCT_WATCHLIST` when a known promotion is not reliably found by general feeds. Supported store handlers currently include Epic, STOVE, itch.io and Steam. Each handler applies its own official-page checks. Store-specific fields (for example Steam package ID, expected title and offer window, or itch.io native-platform evidence) must be supplied only when they can be verified. A watchlist entry is a discovery aid, not an eligibility override.
 
-### Footer
+### Adding RSS / Atom feeds
 
-Edit `TELEGRAM_CHANNEL_TAG` and `TELEGRAM_FOOTER` to customise the final lines. Set either value to `""` to omit that line. The current defaults render as:
+Add a feed object with a human-readable `name` and valid HTTP(S) `url` to `FREE_GAME_RSS_FEEDS`. The feed must expose enough information to identify a full game, the store/platform, a positive normal price, a valid store URL and a future expiry, together with explicit free/giveaway wording. Epic and STOVE candidates receive additional official-page verification. RSS data for other supported stores is still treated as discovery evidence and is subject to the feed's own metadata quality; do not add untrusted feeds.
+
+## Automatic timer and recovery
+
+The previous six-hour cron depended on GitHub delivering one scheduled event at each exact six-hour slot. GitHub Actions schedules are best-effort: under platform load, events can be delayed or dropped. The current workflow uses a more resilient two-part timer:
+
+1. **Hourly heartbeat:** GitHub Actions starts a lightweight workflow check at minute 37 of every UTC hour (minute 7 in India Standard Time).
+2. **Six-hour scan guard:** the notifier itself runs only when at least six hours have elapsed since the last successful scan. The timestamp is saved in `data/scheduler_state.json`.
+
+This means the expensive store/API scan remains on a roughly six-hour cadence rather than running every hour. If a scheduled event is missed, the next hourly heartbeat can pick up the overdue scan. The scan timestamp advances only after the notifier step succeeds; failed scans remain due and can be retried on the next heartbeat.
+
+**Manual Run workflow always bypasses the timer guard** and performs a scan immediately. A successful manual scan also resets the six-hour timer. Push-triggered validation does not send Telegram messages unless `RUN_NOTIFIER_ON_PUSH=true` or the commit message contains `[deliver-games]`.
+
+GitHub can still delay or drop scheduled events, so no GitHub-only cron can guarantee an exact execution time. The hourly heartbeat reduces the recovery window; it cannot override a GitHub Actions scheduling outage. Scheduled workflows run from the repository's default branch and the workflow must remain enabled.
+
+## Telegram message format
+
+The default caption order is:
+
+1. Game title
+2. Description (when available)
+3. Platform
+4. Get-the-game claim link
+5. Offer expiry (when published)
+6. Configured footer lines
+
+The configured footer currently renders as:
 
 ```text
 @IntenseGaming
 Powered By Intense Network
 ```
 
-The footer setting accepts plain text and Markdown-style links, including the configured shorthand `Powered By [Intense Network](t.me/IntenseNetwork)`. The notifier converts these to Telegram-supported HTML before sending, producing `Powered By Intense Network` with `Intense Network` clickable. Full `https://` links are also supported.
+The notifier supports plain footer text and Markdown-style links, converting them to Telegram-supported HTML. Category, prices, discount percentages, internal IDs and timestamps are intentionally not displayed by the default `DISPLAY_FIELDS` settings.
 
-### Caption contents
+For photos, the caption is kept within Telegram's caption limit. If the description is too long, only complete sentences ending in periods are retained; it is not cut mid-sentence. If an image is disabled or cannot be uploaded, the notifier falls back to a text message and applies the text-message length limit.
 
-The Telegram caption follows this exact order, with one blank line between each block:
+## Eligibility and duplicate protection
 
-1. **Game title**
-2. **Description**
-3. **Platform**
-4. **Get the game** claim link
-5. **Free until** offer expiry
-6. Configured footer lines
+An offer must be a time-limited full game that is currently free to claim/keep and normally had a positive price. The notifier rejects paid discounts, permanent free-to-play titles, free weekends, subscription-only catalogue access, demos, browser-only itch.io games, ordinary DLC, loot, beta access, missing/invalid expiry data where required, and offers that have already expired or have not started.
 
-Category, discount percentage, original/final/discount price, currency, `is_free`, game IDs, listing IDs, and created/updated timestamps are not shown. The footer remains controlled by `TELEGRAM_CHANNEL_TAG` and `TELEGRAM_FOOTER`.
+The only configured exception is an explicitly allowlisted Steam free-to-keep DLC offer, and it must pass the strict official Steam page verifier. That exception does not make other DLC eligible.
 
-### Description and Telegram limits
+When the same campaign arrives from different discovery sources, the notifier merges matching records by normalized title, store family and offer window, preferring higher-trust store data. Mobile offers reported by both Epic and GamerPower are deduplicated by normalized title and expiry, with Android/iOS labels combined where appropriate.
 
-For photo posts, the notifier reserves space for the title, selected metadata, claim link, and footer, then uses the remaining capacity for the description. It keeps only complete description sentences ending in a period when the full description cannot fit. It does not cut a sentence in the middle. Photo captions are capped at 1,000 visible characters to stay below Telegram's 1,024-character caption maximum. The notifier calculates the available space after all other enabled message fields and keeps the longest sequence of complete description sentences ending in periods that fits. It never truncates a sentence. If even the first sentence cannot fit, the description is omitted. HTML tag syntax is excluded when measuring visible text.
+An offer key is written to `data/seen_games.json` only after Telegram confirms that message was sent. The workflow commits changed duplicate state after a run. If a send fails, that offer remains pending for a later run. A partial source scan can still deliver verified offers it found; incomplete source coverage is logged so the next scan can retry.
 
-If images are disabled or the image upload fails, a text message is sent instead. Text messages use Telegram's 4,096-character limit and the same sentence-boundary trimming rule.
+## Source coverage and reliability details
 
-## Duplicate protection
-
-For FreeGameRadar store listings, the notifier stores each giveaway using its platform, stable game/listing ID, and offer start timestamp. A later promotion with a different start timestamp is treated as a new offer. If an offer-start field is missing, it falls back to a platform-plus-ID key.
-
-Mobile giveaways are deduplicated across Epic's mobile feed and GamerPower using the normalized title plus the offer's expiry date. This prevents the same Android/iOS campaign from being posted twice when both sources report it. When both mobile platforms are available, their platform labels are combined in one notification. A later campaign with a different expiry date is a new offer.
-
-The notifier writes a key only after Telegram confirms that the message was sent. The workflow commits changes to `data/seen_games.json` after each run. The previously delivered Flotsam offer remains recorded under its exact November 5 offer key; the original game-only key is retained as historical state.
-
-Do not delete or replace `data/seen_games.json` unless you intentionally want to reset duplicate tracking.
-
-## Current offer eligibility examples
-
-The notifier distinguishes Epic PC from Epic mobile by platform, not just by storefront brand. For example, Bread & Fred is a Windows PC promotion and is checked through Epic's official PC promotions feed; A Tiny Sticker Tale is an Android promotion and is checked through the Epic mobile Claim feed.
-
-For itch.io, a title is not eligible merely because a card appears on the on-sale page or an API record says 100%. The live price must be explicitly present and exactly zero, the sale rate must be 100%, the normal price must be positive, the sale must still be active, and a downloadable native build must be available. HTML5-only browser games and any paid amount (including a 90%-off $0.80 price) are excluded.
-
-## Cross-platform giveaway discovery
-
-The notifier queries GamerPower's unfiltered `/giveaways?type=game&sort-by=date` feed in addition to its platform-specific sources. This is the broad discovery layer for PC, Epic, Steam, GOG, PlayStation, Xbox, Nintendo Switch, Android, iOS, DRM-free and itch.io offers. Store labels are inferred from the platform list and, when the provider only says "PC", from the giveaway title, description and store URL. Only full-game (`type=game`) records with a positive advertised value, a valid claim URL and a future expiry are accepted; DLC, loot, beta access, missing prices and expired records are rejected.
-
-The generic feed is a discovery source, not a replacement for store-native validation. Epic's official PC promotions and mobile Claim feeds remain enabled. When the same offer appears through multiple providers, the notifier merges records by stable IDs and by normalized game title + store family + matching offer window, retaining the higher-trust record and sending one notification.
-
-## STOVE giveaways
-
-STOVE does not expose a documented public giveaway feed comparable to Epic's promotions API. The notifier therefore uses the STOVE indie price monitor as a candidate-discovery source (recent new games and recent price reductions), but never treats that third-party price alone as proof. Candidates must be marked as a full `GAME` rather than `DEMO` or `DLC`, show a free/100%-off marker and a positive previous price, and then pass a live request to the official `store.onstove.com` product page. The official page must currently confirm `100% Off` before a record can qualify. If STOVE does not publish an end timestamp, the notification omits the expiry line and the next scheduled official-page check determines whether the discount is still active.
-
-The price-monitor site is an unofficial discovery aid and can lag or misstate prices; the official STOVE product page is the final eligibility check. A discovery or official-page request failure is logged and marks STOVE coverage as partial so a later run can retry.
-
-## Multi-store and device coverage
-
-The notifier uses a layered discovery model rather than assuming one aggregator contains every active giveaway:
-
-Epic product verification uses the official product page first and the public Store GraphQL catalog when the page HTML is blocked (HTTP 403). Catalog matching accepts the exact product URL slug, its base slug or an exact normalized product title. Both paths require a full-game classification, a positive original price, a zero final price and an active 100%-off promotion window.
-
-- **Store-native checks:** Epic's official PC promotions feed, Epic's Android/iOS Claim feed, and official product-page verification for configured Epic/STOVE product URLs.
-- **Broad giveaway indexes:** GamerPower's all-platform full-game feed, its GOG and Android/iOS filters, plus FreeGameRadar's Steam/PlayStation/Xbox listings.
-- **Independent discovery:** RSS/Atom feeds configured in `config.py`. RSS titles, prices and expiry dates are discovery metadata; Epic and STOVE candidates are rechecked against their official product pages before they can be posted.
-- **Store-specific discovery:** STOVE price-monitor listings are scanned across recent-release, low-price and price-change pages, then each candidate is checked against its official STOVE product page.
-
-### Adding or monitoring a store
-
-Edit `config.py`:
-
-- Add a direct product to `STORE_PRODUCT_WATCHLIST` when a store has no dependable public feed. The notifier rechecks its current price, product type and expiry every run; the URL alone never causes a notification.
-- Add an RSS/Atom feed to `FREE_GAME_RSS_FEEDS` when a reputable tracker publishes full-game giveaways for another store or device. The feed must expose an explicit normal price and a future claim expiry. For Epic/STOVE URLs, the official store page must also verify the live 100%-off deal.
-
-There is no universal API that lists every promotion across PC, console, Android and iOS. Coverage is therefore built from multiple independent sources and store-specific adapters. A source outage is logged and marked partial; it does not erase existing duplicate history or stop the other sources from being checked. The next scheduled scan retries incomplete sources.
-
-The notifier intentionally rejects free weekends, demos, DLC/loot, subscription-only access, permanent free-to-play titles, browser-only itch.io games, paid discounts and offers with no verifiable active window. A full game must be free to claim/keep, not simply playable at no cost.
-
-## GOG giveaways
-
-The GOG feed is queried on every scheduled scan and is independent of the Epic PC and mobile promotions endpoints. 
-
-GOG giveaway discovery uses GamerPower's documented `/giveaways?platform=gog&type=game&sort-by=date` endpoint. The notifier independently verifies that the returned platform list actually includes GOG, the record is a full game (not loot or DLC), the regular value is positive, the giveaway has a parseable future expiry, and a valid GamerPower claim redirect is present. The claim redirect is retained as the message link so the API's required GamerPower attribution remains clickable; the destination then provides the GOG giveaway instructions.
-
-GOG offers are tracked with their GOG platform, giveaway ID, and published timestamp, so a new campaign can be detected without colliding with Epic, Steam, or mobile listings.
-
-## Epic Games Store mobile giveaways
-
-Epic's mobile giveaways are not part of the regular PC free-games promotions feed. The notifier checks Epic's separate Android and iOS discovery API and also checks GamerPower's `type=game` giveaways filtered independently for Android and iOS.
-
-Epic mobile records must contain a currently active, zero-price `Claim` purchase entry, a positive original price, and a valid end time. The expiry is read from `discountEndDate` or the next purchase-state transition. Price strings such as `$7.99` are parsed without requiring a separate paid purchase entry. The notifier logs the number of sections, offers, and the exact reason an offer is skipped.
-
-GamerPower is used as an independent fallback. It is queried with `platform=android` / `platform=ios`, `type=game`, and `sort-by=date`; DLC, loot, and beta offers are not accepted. It requires a future `end_date`, a positive `worth`, and a valid claim URL. The claim URL intentionally uses GamerPower's `open_giveaway_url` redirect, providing the active hyperlink back to GamerPower required by its API terms. The Epic PC promotions API is authoritative for Epic PC offers. FreeGameRadar is used for Steam, PlayStation and Xbox discovery only; Epic listings from aggregators are rejected unless independently confirmed by Epic.
-
-## itch.io active giveaways
-
-The notifier also checks itch.io's `/games/newest/on-sale?format=json` feed, independently of FreeGameRadar. It verifies each candidate through that game's official `/data.json` response and only accepts a 100% sale where the current payable price is exactly zero, the original retail price is positive, the sale has a future expiry, and at least one downloadable native build is available. HTML5/browser-only games are excluded. The feed commonly omits `sale.start_date`; inclusion in the current on-sale feed plus the official 100% sale rate and future expiry are used as the active-offer signal.
-
-The scan prioritizes titles explicitly requested for checking (currently the Night Maniac series), then verifies recent candidates. It uses a bounded number of game-detail requests and a delay between requests to reduce the chance of itch.io HTTP 429 rate limiting. If the cap is reached, the feed is marked partial and the next scheduled run can continue discovering newer candidates. Game IDs are stored in the same duplicate-state file after successful Telegram delivery.
-
-All posted titles are normalized to the base game name. Provider labels such as `(Epic Games) Giveaway` are removed from the title line; platform information remains in its own caption line. Offer expiry timestamps are rendered as `YYYY-MM-DD HH:MM UTC`, without milliseconds or the ISO `Z` suffix.
-
-## API pagination and recovery
-
-FreeGameRadar documents `page` and `limit` for `/developer/free`, with a maximum of 25 records per anonymous request, 100 with a Standard key, and 200 on Pro. Its Epic feed is not used as proof of an active Epic giveaway. This project requests 100 when `FREEGAMERADAR_API_KEY` is configured and 25 when it is not. Pro users can set the GitHub Actions repository variable `FREEGAMERADAR_API_LIMIT=200`; it is not assumed automatically because the API key does not reveal its tier to the notifier.
-
-The notifier requests `page=1`, then `page=2`, `page=3`, and so on, using the maximum configured `limit` on every request. It does not use an undocumented offset or cursor. Short pages are not assumed to be terminal; the scan continues until the API returns an empty page or provides authoritative pagination metadata. Requests use no-cache headers and a cache-busting query value because prior runs received the first page again when requesting page 2.
-
-If a later page exactly repeats an earlier page, or returns no new IDs, the notifier reports an incomplete scan rather than claiming completeness or looping forever. It still checks the other store feeds and both mobile sources and can post valid unseen listings found by those sources. A partial scan never initializes a first-run baseline.
-
-The documented `/developer/games` endpoint supports `platform`, `category`, `search`, `letter`, `page`, and `limit`. The notifier uses `search` only to find descriptive metadata for candidate listings. Catalogue lookups cannot overwrite `is_free`, price, start, or expiry fields and cannot make a listing eligible by themselves.
-
-A record is posted only when it has an active free flag, a future end date, a positive regular price, and no indication that it is permanent F2P, DLC/loot/beta, or subscription-only access. Each source logs an eligibility breakdown so exclusions are diagnosable. The bot saves a listing key only after Telegram confirms delivery. A partial discovery run can still deliver valid records it did find, while incomplete feeds are retried on the next scheduled run.
-
-If an API request fails or returns malformed JSON, that feed is marked incomplete. Duplicate state is still committed in the workflow after a run, and the Actions job reports notifier failures rather than masking them.
+- **FreeGameRadar pagination:** requests the supported page size for the configured API tier, continues through pages, and detects repeated pages / repeated IDs rather than looping forever.
+- **Source isolation:** store feeds are queried independently. A failing source is logged and marked incomplete without preventing other stores from being checked.
+- **Official verification:** Epic, STOVE, itch.io and configured direct-watch products have store-specific verification; third-party aggregator entries do not automatically override official store evidence.
+- **Retry handling:** transient HTTP failures and rate limits use bounded retries and backoff. Telegram flood waits are handled separately.
+- **State safety:** duplicate tracking is written atomically, and the workflow rebases state updates against the latest `main` before pushing to avoid silently overwriting concurrent changes.
+- **Run diagnostics:** GitHub Actions logs include source-level counts, rejected-offer reasons, scan completeness and Telegram delivery results.
 
 ## Local run
+
+Install dependencies and run the notifier from the repository root:
 
 ```powershell
 py -m pip install --upgrade pip
@@ -206,18 +168,12 @@ py -m pip install --upgrade -r requirements.txt
 py notifier.py
 ```
 
-Set the same environment variables used by the workflow before running locally.
+Set the same environment variables used by GitHub Actions before running locally. Never put Telegram credentials or the StringSession in committed source files.
 
-## Runtime behaviour
+## Runtime summary
 
-- Fetches Epic PC promotions from Epic's official `freeGamesPromotions` endpoint and verifies the active zero-price window.
-- Fetches Epic Android/iOS active Claim states from its mobile storefront API, with direct product fallback for known mobile SKUs.
-- Fetches full-game giveaways from GamerPower's all-platform feed and its dedicated GOG filter.
-- Discovers STOVE free-game candidates and confirms 100% off on the official STOVE product page.
-- Infers storefront labels from giveaway content when generic feeds only report a device family such as PC.
-- Uses FreeGameRadar for Steam, PlayStation and Xbox discovery; unverified Epic aggregator rows are rejected.
-- Verifies itch.io 100%-off sales against the live amount and a downloadable native build; browser-only HTML5 pages are excluded.
-- Retries transient API failures and handles Telegram flood waits.
-- Posts each newly discovered eligible time-limited giveaway once, using the API image as a compressed Telegram photo (never as a document).
-- Marks a listing as seen only after Telegram confirms its message was sent.
-- Supports manual workflow dispatch as a recovery option.
+- Scans multiple PC stores, console stores and mobile storefronts; it is not limited to Epic.
+- Combines official storefront APIs, FreeGameRadar, GamerPower, itch.io, STOVE, RSS/Atom feeds and configured direct product watches.
+- Sends only new eligible offers and stores duplicate keys only after confirmed Telegram delivery.
+- Uses an hourly GitHub Actions heartbeat with a six-hour successful-scan interval and an immediate manual-run override.
+- Provides bounded retries, rate-limit handling, per-source failure isolation, regression tests and duplicate-state recovery.
