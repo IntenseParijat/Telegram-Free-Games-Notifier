@@ -9,9 +9,8 @@ Keep all credentials in GitHub Actions Secrets, never in this file.
 # False = silently save the current catalogue as the baseline; post future additions only.
 SEND_EXISTING_ON_FIRST_RUN = True
 
-# Actual GitHub Actions schedule is configured in .github/workflows/notifier.yml.
-# GitHub scheduled workflows use a cron expression; edit that file to change it.
-# This value is informational only and is retained for compatibility.
+# Minimum interval between successful notifier scans. GitHub Actions checks
+# this setting on its hourly heartbeat; adjust it to change the scan cadence.
 RUN_INTERVAL_HOURS = 6
 
 # Custom Telegram footer. Use "" to hide either line.

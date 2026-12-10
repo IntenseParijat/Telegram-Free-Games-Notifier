@@ -10,9 +10,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import config
+
 
 DEFAULT_STATE = Path("data/scheduler_state.json")
-DEFAULT_INTERVAL_HOURS = 6
+DEFAULT_INTERVAL_HOURS = config.RUN_INTERVAL_HOURS
 FUTURE_CLOCK_TOLERANCE = timedelta(minutes=5)
 
 
@@ -36,15 +38,15 @@ def load_last_successful_scan(path: Path = DEFAULT_STATE) -> datetime | None:
     except FileNotFoundError:
         return None
     except (OSError, json.JSONDecodeError) as exc:
-        print(f"::warning::Could not read scan timer state ({exc}); allowing a scan.", file=sys.stderr)
+        print(f"Warning:Could not read scan timer state ({exc}); allowing a scan.", file=sys.stderr)
         return None
 
     if not isinstance(payload, dict) or payload.get("version") != 1:
-        print("::warning::Scan timer state has an unknown format; allowing a scan.", file=sys.stderr)
+        print("Warning:Scan timer state has an unknown format; allowing a scan.", file=sys.stderr)
         return None
     timestamp = parse_utc_timestamp(payload.get("last_successful_scan_at"))
     if timestamp is None:
-        print("::warning::Scan timer timestamp is invalid; allowing a scan.", file=sys.stderr)
+        print("Warning:Scan timer timestamp is invalid; allowing a scan.", file=sys.stderr)
     return timestamp
 
 

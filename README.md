@@ -82,7 +82,7 @@ Edit `config.py`:
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | `SEND_EXISTING_ON_FIRST_RUN` | `True` | On a genuinely new state file, post the current eligible catalogue (`True`) or silently seed it (`False`). |
-| `RUN_INTERVAL_HOURS` | `6` | Informational compatibility setting. The workflow cadence guard also uses a six-hour minimum interval. |
+| `RUN_INTERVAL_HOURS` | `6` | Minimum hours between successful notifier scans. The hourly workflow heartbeat reads this value from `config.py`. |
 | `TELEGRAM_CHANNEL_TAG` | `@IntenseGaming` | First footer line. Set to `""` to disable. |
 | `TELEGRAM_FOOTER` | `Powered By [Intense Network](t.me/IntenseNetwork)` | Second footer line. Set to `""` to disable. |
 | `STORE_PRODUCT_WATCHLIST` | See `config.py` | Official product URLs checked on every actual scan. |
@@ -106,7 +106,7 @@ Add a feed object with a human-readable `name` and valid HTTP(S) `url` to `FREE_
 
 ## Automatic timer and recovery
 
-The previous six-hour cron depended on GitHub delivering one scheduled event at each exact six-hour slot. GitHub Actions schedules are best-effort: under platform load, events can be delayed or dropped. The current workflow uses a more resilient two-part timer:
+The previous six-hour cron depended on GitHub delivering one scheduled event at each exact six-hour slot. GitHub Actions schedules are best-effort: under platform load, events can be delayed or dropped. The current workflow uses a more resilient two-part timer. Change `RUN_INTERVAL_HOURS` in `config.py` to change the minimum interval between scans:
 
 1. **Hourly heartbeat:** GitHub Actions starts a lightweight workflow check at minute 37 of every UTC hour (minute 7 in India Standard Time).
 2. **Six-hour scan guard:** the notifier itself runs only when at least six hours have elapsed since the last successful scan. The timestamp is saved in `data/scheduler_state.json`.

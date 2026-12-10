@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from schedule_guard import (
+    DEFAULT_INTERVAL_HOURS,
     load_last_successful_scan,
     parse_utc_timestamp,
     record_successful_scan,
@@ -15,6 +16,9 @@ from schedule_guard import (
 
 
 class ScheduleGuardTests(unittest.TestCase):
+    def test_default_interval_comes_from_project_configuration(self):
+        self.assertEqual(DEFAULT_INTERVAL_HOURS, 6)
+
     def setUp(self):
         self.now = datetime(2026, 12, 11, 3, 0, tzinfo=timezone.utc)
 

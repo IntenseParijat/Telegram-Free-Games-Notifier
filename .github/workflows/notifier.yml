@@ -60,7 +60,7 @@ jobs:
         if: github.event_name == 'schedule'
         run: |
           set -euo pipefail
-          python schedule_guard.py check --state data/scheduler_state.json --interval-hours 6 --github-output "$GITHUB_OUTPUT"
+          python schedule_guard.py check --state data/scheduler_state.json --github-output "$GITHUB_OUTPUT"
 
       - name: Run notifier
         id: notifier
